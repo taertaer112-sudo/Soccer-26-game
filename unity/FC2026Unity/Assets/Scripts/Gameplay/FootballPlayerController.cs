@@ -93,6 +93,10 @@ namespace FC2026.Gameplay
         private int hairColor = -1;
         private int faceVariant = -1;
 
+        public Material ShirtMaterial { get; private set; }
+        public Material ShortsMaterial { get; private set; }
+        public int ShirtNumber { get; private set; } = -1;
+
         public bool IsUserControlled { get; set; } = true;
         public int TeamDirection { get; set; } = 1;
         public int TeamId { get; private set; } = 1;
@@ -179,6 +183,13 @@ namespace FC2026.Gameplay
             hairColor = profile.HairColor;
             faceVariant = profile.FaceVariant;
             lastMoveDirection = new Vector3(0f, 0f, TeamDirection);
+        }
+
+        public void SetAppearance(Material shirt, Material shorts, int shirtNumber)
+        {
+            ShirtMaterial = shirt;
+            ShortsMaterial = shorts;
+            ShirtNumber = shirtNumber;
         }
 
         public void FlipSides()
@@ -898,6 +909,7 @@ namespace FC2026.Gameplay
 
             tackleCooldown = 0.58f;
             motion?.TriggerTackle();
+            MatchAudioManager.Instance?.PlayTackle();
             var direction = lastMoveDirection.sqrMagnitude > 0.01f ? lastMoveDirection.normalized : transform.forward;
             body.AddForce(direction * 2.1f, ForceMode.VelocityChange);
 
@@ -1034,6 +1046,7 @@ namespace FC2026.Gameplay
                 : 0f;
 
             motion?.TriggerShot(useLeftFoot);
+            MatchAudioManager.Instance?.PlayKick(true, Mathf.Clamp01(power / 28f));
             ball.Kick(flat, power, lift, transform, curve);
             MatchManager3D.Instance?.RecordShot(TeamId, IsShotOnTarget(ball));
             kickLock = 0.32f;
@@ -1099,6 +1112,7 @@ namespace FC2026.Gameplay
             var lift = power > 0.01f ? verticalSpeed / power : 0f;
 
             motion?.TriggerHeader();
+            MatchAudioManager.Instance?.PlayKick(true, 0.72f);
             ball.Kick(flat, power, lift, transform);
             MatchManager3D.Instance?.RecordShot(TeamId, IsShotOnTarget(ball));
             kickLock = 0.46f;
@@ -1189,6 +1203,7 @@ namespace FC2026.Gameplay
             var lift = Mathf.Lerp(0.32f, 0.43f, Mathf.InverseLerp(12f, 28f, distance));
             var useLeftFoot = SelectLeftFoot(ball.Position);
             motion?.TriggerPass(useLeftFoot);
+            MatchAudioManager.Instance?.PlayKick(false, 0.78f);
             ball.Kick(flat, speed, lift, transform, Mathf.Sign(-transform.position.x) * 0.8f);
             ball.SetIntendedReceiver(crossReceiver);
             
@@ -1262,6 +1277,7 @@ namespace FC2026.Gameplay
             var direction = new Vector3(side * 0.48f, 0f, TeamDirection * 0.88f).normalized;
             var useLeftFoot = SelectLeftFoot(ball.Position);
             motion?.TriggerPass(useLeftFoot);
+            MatchAudioManager.Instance?.PlayKick(true, 0.82f);
             ball.Kick(direction, Mathf.Lerp(19f, 22f, physicalStat), 0.22f, transform, 0f);
             
             kickLock = 0.42f;
@@ -1337,6 +1353,7 @@ namespace FC2026.Gameplay
             else
             {
                 motion?.TriggerPass(useLeftFoot);
+                MatchAudioManager.Instance?.PlayKick(false, Mathf.Clamp01(speed / 22f));
                 var curve = throughBall ? 1.5f : lofted ? 0.45f : 0f;
                 ball.Kick(flat, speed, lift, transform, curve);
             }
@@ -1378,6 +1395,7 @@ namespace FC2026.Gameplay
             var distance = Mathf.Lerp(throughBall ? 10f : 7f, throughBall ? 32f : 26f, chargedPower);
             var targetPoint = ball.Position + direction * distance;
             motion?.TriggerPass(useLeftFoot);
+            MatchAudioManager.Instance?.PlayKick(false, 0.65f);
             ball.Kick(direction, speed, throughBall ? 0.24f : 0.21f, transform, 0.08f);
             if (IsUserControlled && passFollowArmed)
             {

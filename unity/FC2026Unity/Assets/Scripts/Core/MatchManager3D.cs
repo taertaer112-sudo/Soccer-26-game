@@ -219,8 +219,8 @@ namespace FC2026.Core
         private void Awake()
         {
             Instance = this;
-            Application.targetFrameRate = 60;
-            QualitySettings.vSyncCount = 0;
+            MatchGraphicsQuality.ApplyCurrentSettings();
+            MatchAudioManager.EnsureOn(transform);
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             Screen.orientation = ScreenOrientation.AutoRotation;
             Screen.autorotateToPortrait = false;
@@ -248,6 +248,10 @@ namespace FC2026.Core
             // This joystick texture belongs only to the current match instance.
             if (joystickDisc != null)
                 Destroy(joystickDisc);
+
+            var assetOwner = GetComponent<RuntimeAssetOwner>();
+            if (assetOwner != null)
+                assetOwner.DisposeNow();
 
             if (Instance == this)
                 Instance = null;
@@ -296,6 +300,9 @@ namespace FC2026.Core
                 else if (live)
                     PauseMatch();
             }
+
+            if (Input.GetKeyDown(KeyCode.K) && broadcastCamera != null)
+                broadcastCamera.CycleCameraMode();
 
             if (paused)
                 return;
@@ -390,6 +397,7 @@ namespace FC2026.Core
             paused = true;
             live = false;
             Time.timeScale = 0f;
+            MatchAudioManager.Instance?.SetPaused(true);
         }
 
         private void ResumeMatch()
@@ -402,6 +410,7 @@ namespace FC2026.Core
             Time.timeScale = 1f;
             confirmRestart = false;
             confirmAbandon = false;
+            MatchAudioManager.Instance?.SetPaused(false);
         }
 
         private void RestartMatch()
@@ -612,6 +621,7 @@ namespace FC2026.Core
                 halfTimePending = true;
                 live = false;
                 commentary = "Half time. The players head in for the break.";
+                MatchAudioManager.Instance?.PlayWhistle(false);
                 return;
             }
 
@@ -736,6 +746,7 @@ namespace FC2026.Core
             halfTimePending = false;
             commentary = "Full time! The referee brings the match to an end.";
             goalBannerUntil = 0f;
+            MatchAudioManager.Instance?.PlayWhistle(true);
 
             if (!cupTie || homeScore != awayScore || careerSave == null)
                 return;
@@ -841,6 +852,8 @@ namespace FC2026.Core
             goalBanner = "KICK OFF";
             goalBannerUntil = Time.time + 1.1f;
             live = true;
+            MatchAudioManager.Instance?.StartCrowdAmbience();
+            MatchAudioManager.Instance?.PlayWhistle(false);
         }
 
         private void HandleOutOfPlay(Vector3 position, Vector3 previousPosition)
@@ -956,6 +969,7 @@ namespace FC2026.Core
 
             advantagePending = true;
             commentary = "Advantage. Play on.";
+            MatchAudioManager.Instance?.PlayWhistle(false);
             StartCoroutine(ResolveFoulAdvantage(spot, awardedDirection, label));
             return true;
         }
@@ -1461,22 +1475,25 @@ namespace FC2026.Core
             CreateBall();
             CreateTeams();
             CreateBroadcastCamera();
+            RuntimeMaterialUtility.UpgradeMaterialsUnder(transform);
         }
 
         private void CreateLighting()
         {
-            StadiumPresentation.ApplyAtmosphere();
-            RenderSettings.ambientLight = new Color(0.34f, 0.39f, 0.47f);
+            StadiumPresentation.ApplyAtmosphere(transform);
+            RenderSettings.ambientLight = new Color(0.36f, 0.42f, 0.50f);
 
             var sun = new GameObject("Stadium Floodlight Sun");
             sun.transform.SetParent(transform);
             var light = sun.AddComponent<Light>();
             light.type = LightType.Directional;
-            light.intensity = 1.15f;
-            light.color = new Color(1f, 0.95f, 0.88f);
+            light.intensity = 1.38f;
+            light.color = new Color(1f, 0.96f, 0.90f);
             light.shadows = LightShadows.Soft;
-            light.shadowStrength = 0.72f;
-            sun.transform.rotation = Quaternion.Euler(46f, -38f, 0f);
+            light.shadowStrength = 0.74f;
+            light.shadowBias = 0.04f;
+            light.shadowNormalBias = 0.35f;
+            sun.transform.rotation = Quaternion.Euler(48f, -36f, 0f);
             RenderSettings.sun = light;
 
             for (var i = 0; i < 4; i++)
@@ -1485,40 +1502,50 @@ namespace FC2026.Core
                 flood.transform.SetParent(transform);
                 var spot = flood.AddComponent<Light>();
                 spot.type = LightType.Spot;
-                spot.range = 125f;
-                spot.intensity = 340f;
-                spot.spotAngle = 76f;
-                spot.color = new Color(0.9f, 0.95f, 1f);
+                spot.range = 135f;
+                spot.intensity = 1800f;
+                spot.spotAngle = 78f;
+                spot.color = new Color(0.91f, 0.96f, 1f);
                 spot.shadows = LightShadows.None;
-                var x = i % 2 == 0 ? -39f : 39f;
-                var z = i < 2 ? -46f : 46f;
-                flood.transform.position = new Vector3(x, 24f, z);
+                var x = i % 2 == 0 ? -42f : 42f;
+                var z = i < 2 ? -54f : 54f;
+                flood.transform.position = new Vector3(x, 26f, z);
                 flood.transform.LookAt(Vector3.zero);
             }
 
-            var metal = StadiumPresentation.CreateMetalMaterial();
-            var glow = StadiumPresentation.CreateFloodlightMaterial();
-            StadiumPresentation.CreateFloodlightTowers(transform, metal, glow);
+            var metal = TrackRuntimeAsset(StadiumPresentation.CreateMetalMaterial());
+            var glow = TrackRuntimeAsset(StadiumPresentation.CreateFloodlightMaterial());
+            StadiumPresentation.CreateDetailedFloodlightTowers(transform, metal, glow);
         }
 
         private void CreatePitch()
         {
-            var grass = StadiumPresentation.CreateGrassMaterial();
-            var line = CreateMaterial(new Color(0.95f, 0.97f, 1f), 0.2f);
+            // Outer stadium apron so pitch margins extend seamlessly to the stands
+            var apron = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            apron.name = "Stadium Apron";
+            apron.transform.SetParent(transform);
+            apron.transform.position = new Vector3(0f, -0.02f, 0f);
+            apron.transform.localScale = new Vector3(10.8f, 1f, 13.8f);
+            apron.GetComponent<Renderer>().sharedMaterial = TrackRuntimeAsset(StadiumPresentation.CreateTechnicalApronMaterial());
+            Destroy(apron.GetComponent<Collider>());
+
+            var grass = TrackRuntimeAsset(StadiumPresentation.CreateGrassMaterial());
+            var line = CreateMaterial(new Color(0.96f, 0.98f, 1f), 0.18f);
 
             var pitch = GameObject.CreatePrimitive(PrimitiveType.Plane);
             pitch.name = "3D Pitch";
             pitch.transform.SetParent(transform);
             pitch.transform.localScale = new Vector3(PitchWidth / 10f, 1f, PitchLength / 10f);
-            pitch.GetComponent<Renderer>().material = grass;
+            pitch.GetComponent<Renderer>().sharedMaterial = grass;
 
-            CreateLine(new Vector3(0, 0.035f, -PitchLength / 2f), new Vector3(PitchWidth, 0.04f, 0.12f), line);
-            CreateLine(new Vector3(0, 0.035f, PitchLength / 2f), new Vector3(PitchWidth, 0.04f, 0.12f), line);
-            CreateLine(new Vector3(-PitchWidth / 2f, 0.035f, 0), new Vector3(0.12f, 0.04f, PitchLength), line);
-            CreateLine(new Vector3(PitchWidth / 2f, 0.035f, 0), new Vector3(0.12f, 0.04f, PitchLength), line);
-            CreateLine(new Vector3(0, 0.035f, 0), new Vector3(PitchWidth, 0.04f, 0.12f), line);
+            const float lineY = 0.012f;
+            const float lineH = 0.008f;
+            CreateLine(new Vector3(0, lineY, -PitchLength / 2f), new Vector3(PitchWidth, lineH, 0.12f), line);
+            CreateLine(new Vector3(0, lineY, PitchLength / 2f), new Vector3(PitchWidth, lineH, 0.12f), line);
+            CreateLine(new Vector3(-PitchWidth / 2f, lineY, 0), new Vector3(0.12f, lineH, PitchLength), line);
+            CreateLine(new Vector3(PitchWidth / 2f, lineY, 0), new Vector3(0.12f, lineH, PitchLength), line);
+            CreateLine(new Vector3(0, lineY, 0), new Vector3(PitchWidth, lineH, 0.12f), line);
 
-            // Penalty boxes give the prototype a true regulation-scale visual reference.
             CreatePenaltyBox(-1, line);
             CreatePenaltyBox(1, line);
             CreatePitchDetails(line);
@@ -1530,42 +1557,47 @@ namespace FC2026.Core
             var boxDepth = 16.5f;
             var boxWidth = 40.32f;
             var insideZ = goalZ - side * boxDepth;
-            CreateLine(new Vector3(0, 0.036f, insideZ), new Vector3(boxWidth, 0.04f, 0.1f), line);
-            CreateLine(new Vector3(-boxWidth / 2f, 0.036f, goalZ - side * boxDepth / 2f), new Vector3(0.1f, 0.04f, boxDepth), line);
-            CreateLine(new Vector3(boxWidth / 2f, 0.036f, goalZ - side * boxDepth / 2f), new Vector3(0.1f, 0.04f, boxDepth), line);
+            const float lineY = 0.012f;
+            const float lineH = 0.008f;
+            CreateLine(new Vector3(0, lineY, insideZ), new Vector3(boxWidth, lineH, 0.12f), line);
+            CreateLine(new Vector3(-boxWidth / 2f, lineY, goalZ - side * boxDepth / 2f), new Vector3(0.12f, lineH, boxDepth), line);
+            CreateLine(new Vector3(boxWidth / 2f, lineY, goalZ - side * boxDepth / 2f), new Vector3(0.12f, lineH, boxDepth), line);
         }
 
         private void CreatePitchDetails(Material line)
         {
             var sixYardDepth = 5.5f;
             var sixYardWidth = 18.32f;
+            const float lineY = 0.012f;
+            const float lineH = 0.008f;
+            const float arcY = 0.016f;
 
             for (var side = -1; side <= 1; side += 2)
             {
                 var goalZ = side * PitchLength / 2f;
                 var insideZ = goalZ - side * sixYardDepth;
 
-                CreateLine(new Vector3(0f, 0.035f, insideZ), new Vector3(sixYardWidth, 0.04f, 0.1f), line);
-                CreateLine(new Vector3(-sixYardWidth / 2f, 0.035f, goalZ - side * sixYardDepth / 2f), new Vector3(0.1f, 0.04f, sixYardDepth), line);
-                CreateLine(new Vector3(sixYardWidth / 2f, 0.035f, goalZ - side * sixYardDepth / 2f), new Vector3(0.1f, 0.04f, sixYardDepth), line);
+                CreateLine(new Vector3(0f, lineY, insideZ), new Vector3(sixYardWidth, lineH, 0.11f), line);
+                CreateLine(new Vector3(-sixYardWidth / 2f, lineY, goalZ - side * sixYardDepth / 2f), new Vector3(0.11f, lineH, sixYardDepth), line);
+                CreateLine(new Vector3(sixYardWidth / 2f, lineY, goalZ - side * sixYardDepth / 2f), new Vector3(0.11f, lineH, sixYardDepth), line);
 
                 var penaltyZ = side * (PitchLength / 2f - 11f);
-                CreatePitchSpot("Penalty Spot", new Vector3(0f, 0.075f, penaltyZ), line);
+                CreatePitchSpot("Penalty Spot", new Vector3(0f, 0.015f, penaltyZ), line);
 
                 if (side < 0)
-                    CreatePitchCurve("South Penalty Arc", new Vector3(0f, 0.078f, penaltyZ), 9.15f, 36.9f, 143.1f, 36, line);
+                    CreatePitchCurve("South Penalty Arc", new Vector3(0f, arcY, penaltyZ), 9.15f, 36.9f, 143.1f, 36, line);
                 else
-                    CreatePitchCurve("North Penalty Arc", new Vector3(0f, 0.078f, penaltyZ), 9.15f, 216.9f, 323.1f, 36, line);
+                    CreatePitchCurve("North Penalty Arc", new Vector3(0f, arcY, penaltyZ), 9.15f, 216.9f, 323.1f, 36, line);
             }
 
-            CreatePitchCurve("Centre Circle", new Vector3(0f, 0.078f, 0f), 9.15f, 0f, 360f, 64, line);
-            CreatePitchSpot("Centre Spot", new Vector3(0f, 0.075f, 0f), line);
+            CreatePitchCurve("Centre Circle", new Vector3(0f, arcY, 0f), 9.15f, 0f, 360f, 64, line);
+            CreatePitchSpot("Centre Spot", new Vector3(0f, 0.015f, 0f), line);
 
             var cornerRadius = 1f;
-            CreatePitchCurve("South West Corner Arc", new Vector3(-PitchWidth / 2f, 0.078f, -PitchLength / 2f), cornerRadius, 0f, 90f, 12, line);
-            CreatePitchCurve("South East Corner Arc", new Vector3(PitchWidth / 2f, 0.078f, -PitchLength / 2f), cornerRadius, 90f, 180f, 12, line);
-            CreatePitchCurve("North East Corner Arc", new Vector3(PitchWidth / 2f, 0.078f, PitchLength / 2f), cornerRadius, 180f, 270f, 12, line);
-            CreatePitchCurve("North West Corner Arc", new Vector3(-PitchWidth / 2f, 0.078f, PitchLength / 2f), cornerRadius, 270f, 360f, 12, line);
+            CreatePitchCurve("South West Corner Arc", new Vector3(-PitchWidth / 2f, arcY, -PitchLength / 2f), cornerRadius, 0f, 90f, 12, line);
+            CreatePitchCurve("South East Corner Arc", new Vector3(PitchWidth / 2f, arcY, -PitchLength / 2f), cornerRadius, 90f, 180f, 12, line);
+            CreatePitchCurve("North East Corner Arc", new Vector3(PitchWidth / 2f, arcY, PitchLength / 2f), cornerRadius, 180f, 270f, 12, line);
+            CreatePitchCurve("North West Corner Arc", new Vector3(-PitchWidth / 2f, arcY, PitchLength / 2f), cornerRadius, 270f, 360f, 12, line);
         }
 
         private void CreatePitchSpot(string name, Vector3 position, Material material)
@@ -1574,8 +1606,8 @@ namespace FC2026.Core
             spot.name = name;
             spot.transform.SetParent(transform);
             spot.transform.position = position;
-            spot.transform.localScale = new Vector3(0.34f, 0.025f, 0.34f);
-            spot.GetComponent<Renderer>().material = material;
+            spot.transform.localScale = new Vector3(0.32f, 0.008f, 0.32f);
+            spot.GetComponent<Renderer>().sharedMaterial = material;
             Destroy(spot.GetComponent<Collider>());
         }
 
@@ -1670,6 +1702,7 @@ namespace FC2026.Core
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             renderer.receiveShadows = false;
+            net.AddComponent<RuntimeAssetOwner>().Track(mesh);
         }
 
         private static void AddNetSegment(List<Vector3> vertices, List<int> triangles, Vector3 start, Vector3 end)
@@ -1700,32 +1733,43 @@ namespace FC2026.Core
             line.transform.SetParent(transform);
             line.transform.position = position;
             line.transform.localScale = scale;
-            line.GetComponent<Renderer>().material = material;
+            line.GetComponent<Renderer>().sharedMaterial = material;
             Destroy(line.GetComponent<Collider>());
         }
 
         private void CreateStadiumShell()
         {
-            var concrete = CreateMaterial(new Color(0.055f, 0.075f, 0.11f), 0.55f);
-            var crowdBlue = StadiumPresentation.CreateCrowdMaterial(new Color(0.12f, 0.3f, 0.6f), new Color(0.92f, 0.92f, 0.95f));
-            var crowdGold = StadiumPresentation.CreateCrowdMaterial(new Color(0.75f, 0.45f, 0.06f), new Color(0.92f, 0.9f, 0.82f));
+            var concrete = CreateMaterial(new Color(0.11f, 0.13f, 0.17f), 0.35f);
+            var seatBase = CreateMaterial(new Color(0.055f, 0.075f, 0.11f), 0.42f);
+            var steel = TrackRuntimeAsset(StadiumPresentation.CreateMetalMaterial());
+            var canopy = CreateMaterial(new Color(0.04f, 0.055f, 0.085f), 0.58f);
 
-            CreateStand("West Stand", new Vector3(-47f, 6f, 0), new Vector3(20f, 12f, 118f), concrete, crowdBlue);
-            CreateStand("East Stand", new Vector3(47f, 6f, 0), new Vector3(20f, 12f, 118f), concrete, crowdGold);
-            CreateStand("North Stand", new Vector3(0, 6f, 66f), new Vector3(76f, 12f, 20f), concrete, crowdBlue);
-            CreateStand("South Stand", new Vector3(0, 6f, -66f), new Vector3(76f, 12f, 20f), concrete, crowdGold);
+            var homePrim = homeClub != null ? ToColor(homeClub.PrimaryColor) : new Color(0.14f, 0.38f, 0.78f);
+            var homeSec = homeClub != null ? ToColor(homeClub.SecondaryColor) : new Color(0.94f, 0.95f, 0.98f);
+            var awayPrim = awayClub != null ? ToColor(awayClub.PrimaryColor) : new Color(0.76f, 0.45f, 0.10f);
+            var awaySec = awayClub != null ? ToColor(awayClub.SecondaryColor) : new Color(0.95f, 0.93f, 0.86f);
 
-            var canopy = CreateMaterial(new Color(0.025f, 0.04f, 0.065f), 0.62f);
-            CreateStadiumBlock("West Canopy", new Vector3(-47f, 17.6f, 0f), new Vector3(21f, 0.8f, 120f), canopy);
-            CreateStadiumBlock("East Canopy", new Vector3(47f, 17.6f, 0f), new Vector3(21f, 0.8f, 120f), canopy);
-            CreateStadiumBlock("North Canopy", new Vector3(0f, 17.6f, 66f), new Vector3(78f, 0.8f, 21f), canopy);
-            CreateStadiumBlock("South Canopy", new Vector3(0f, 17.6f, -66f), new Vector3(78f, 0.8f, 21f), canopy);
+            StadiumPresentation.CreateStadiumStandWithCrowd(
+                transform, "West Stand", new Vector3(-48f, 0f, 0f), new Vector3(18f, 12f, 114f),
+                homePrim, homeSec, concrete, seatBase, steel, canopy);
+            StadiumPresentation.CreateStadiumStandWithCrowd(
+                transform, "East Stand", new Vector3(48f, 0f, 0f), new Vector3(18f, 12f, 114f),
+                awayPrim, awaySec, concrete, seatBase, steel, canopy);
+            StadiumPresentation.CreateStadiumStandWithCrowd(
+                transform, "North Stand", new Vector3(0f, 0f, 67f), new Vector3(74f, 12f, 18f),
+                homePrim, homeSec, concrete, seatBase, steel, canopy);
+            StadiumPresentation.CreateStadiumStandWithCrowd(
+                transform, "South Stand", new Vector3(0f, 0f, -67f), new Vector3(74f, 12f, 18f),
+                awayPrim, awaySec, concrete, seatBase, steel, canopy);
 
-            var fascia = StadiumPresentation.CreateAdBoardMaterial(new Color(0.12f, 0.68f, 0.9f));
-            CreateStadiumBlock("West LED Fascia", new Vector3(-36.7f, 1.15f, 0f), new Vector3(0.35f, 0.7f, 104f), fascia);
-            CreateStadiumBlock("East LED Fascia", new Vector3(36.7f, 1.15f, 0f), new Vector3(0.35f, 0.7f, 104f), fascia);
-            CreateStadiumBlock("North LED Fascia", new Vector3(0f, 1.15f, 52.2f), new Vector3(66f, 0.7f, 0.35f), fascia);
-            CreateStadiumBlock("South LED Fascia", new Vector3(0f, 1.15f, -52.2f), new Vector3(66f, 0.7f, 0.35f), fascia);
+            var fascia = TrackRuntimeAsset(StadiumPresentation.CreateAdBoardMaterial(new Color(0.12f, 0.68f, 0.9f)));
+            CreateStadiumBlock("West LED Fascia", new Vector3(-37.2f, 0.85f, 0f), new Vector3(0.35f, 0.8f, 104f), fascia);
+            CreateStadiumBlock("East LED Fascia", new Vector3(37.2f, 0.85f, 0f), new Vector3(0.35f, 0.8f, 104f), fascia);
+            CreateStadiumBlock("North LED Fascia", new Vector3(0f, 0.85f, 54.4f), new Vector3(68f, 0.8f, 0.35f), fascia);
+            CreateStadiumBlock("South LED Fascia", new Vector3(0f, 0.85f, -54.4f), new Vector3(68f, 0.8f, 0.35f), fascia);
+
+            var flagAccent = CreateMaterial(new Color(0.96f, 0.42f, 0.14f), 0.35f);
+            StadiumPresentation.CreateDugoutsAndCornerFlags(transform, steel, flagAccent, homePrim, awayPrim);
         }
 
         private void CreateStadiumBlock(string name, Vector3 position, Vector3 scale, Material material)
@@ -1735,49 +1779,13 @@ namespace FC2026.Core
             block.transform.SetParent(transform);
             block.transform.position = position;
             block.transform.localScale = scale;
-            block.GetComponent<Renderer>().material = material;
+            block.GetComponent<Renderer>().sharedMaterial = material;
             Destroy(block.GetComponent<Collider>());
-        }
-
-        private void CreateStand(string name, Vector3 position, Vector3 scale, Material baseMaterial, Material crowdMaterial)
-        {
-            var stand = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            stand.name = name;
-            stand.transform.SetParent(transform);
-            stand.transform.position = position;
-            stand.transform.localScale = scale;
-            stand.GetComponent<Renderer>().material = baseMaterial;
-
-            var horizontal = scale.x > scale.z;
-            var inward = horizontal
-                ? new Vector3(0f, 0f, -Mathf.Sign(position.z))
-                : new Vector3(-Mathf.Sign(position.x), 0f, 0f);
-            var halfDepth = (horizontal ? scale.z : scale.x) * 0.5f;
-            var tierDepth = halfDepth * 0.3f;
-
-            for (var tier = 0; tier < 3; tier++)
-            {
-                var tierPosition = position
-                                   + inward * (halfDepth - tier * tierDepth - tierDepth * 0.5f)
-                                   + Vector3.up * (-4.6f + tier * 3.4f);
-                var tierScale = horizontal
-                    ? new Vector3(scale.x * 0.94f, 1.1f, tierDepth)
-                    : new Vector3(tierDepth, 1.1f, scale.z * 0.94f);
-                CreateStadiumBlock($"{name} Tier {tier + 1}", tierPosition, tierScale, crowdMaterial);
-            }
-
-            var crowd = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            crowd.name = name + " Crowd";
-            crowd.transform.SetParent(transform);
-            crowd.transform.position = position + Vector3.up * 6.4f;
-            crowd.transform.localScale = new Vector3(scale.x * 0.92f, 1.3f, scale.z * 0.92f);
-            crowd.GetComponent<Renderer>().material = crowdMaterial;
-            Destroy(crowd.GetComponent<Collider>());
         }
 
         private void CreateGoals()
         {
-            var white = CreateMaterial(Color.white, 0.1f);
+            var white = CreateMaterial(new Color(0.97f, 0.98f, 1f), 0.48f);
             CreateGoal(-1, white);
             CreateGoal(1, white);
         }
@@ -1788,21 +1796,32 @@ namespace FC2026.Core
             var left = -GoalWidth / 2f - 0.06f;
             var right = GoalWidth / 2f + 0.06f;
 
-            CreatePost(new Vector3(left, GoalHeight / 2f, z), new Vector3(0.12f, GoalHeight, 0.12f), material);
-            CreatePost(new Vector3(right, GoalHeight / 2f, z), new Vector3(0.12f, GoalHeight, 0.12f), material);
-            CreatePost(new Vector3(0, GoalHeight + 0.06f, z), new Vector3(GoalWidth + 0.24f, 0.12f, 0.12f), material);
+            // Cylindrical goalposts and crossbar with physics colliders
+            CreateCylindricalPost(new Vector3(left, GoalHeight / 2f, z), Quaternion.identity, new Vector3(0.12f, GoalHeight * 0.5f, 0.12f), material, true);
+            CreateCylindricalPost(new Vector3(right, GoalHeight / 2f, z), Quaternion.identity, new Vector3(0.12f, GoalHeight * 0.5f, 0.12f), material, true);
+            CreateCylindricalPost(new Vector3(0f, GoalHeight + 0.06f, z), Quaternion.Euler(0f, 0f, 90f), new Vector3(0.12f, (GoalWidth + 0.24f) * 0.5f, 0.12f), material, true);
+
+            // Back ground frame & rear stanchions
+            var backZ = z + side * 2.5f;
+            CreateCylindricalPost(new Vector3(0f, 0.04f, backZ), Quaternion.Euler(0f, 0f, 90f), new Vector3(0.08f, GoalWidth * 0.5f, 0.08f), material, false);
+            CreateCylindricalPost(new Vector3(left, 0.04f, z + side * 1.25f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.08f, 1.25f, 0.08f), material, false);
+            CreateCylindricalPost(new Vector3(right, 0.04f, z + side * 1.25f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.08f, 1.25f, 0.08f), material, false);
+            CreateCylindricalPost(new Vector3(left, GoalHeight * 0.5f, backZ), Quaternion.identity, new Vector3(0.07f, GoalHeight * 0.5f, 0.07f), material, false);
+            CreateCylindricalPost(new Vector3(right, GoalHeight * 0.5f, backZ), Quaternion.identity, new Vector3(0.07f, GoalHeight * 0.5f, 0.07f), material, false);
 
             CreateGoalNet(side, z, material);
         }
 
-        private void CreatePost(Vector3 position, Vector3 scale, Material material)
+        private void CreateCylindricalPost(Vector3 position, Quaternion rotation, Vector3 scale, Material material, bool keepCollider)
         {
-            var post = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            post.name = "Goal Post";
+            var post = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            post.name = keepCollider ? "Goal Post" : "Goal Frame";
             post.transform.SetParent(transform);
-            post.transform.position = position;
+            post.transform.SetPositionAndRotation(position, rotation);
             post.transform.localScale = scale;
-            post.GetComponent<Renderer>().material = material;
+            post.GetComponent<Renderer>().sharedMaterial = material;
+            if (!keepCollider)
+                Destroy(post.GetComponent<Collider>());
         }
 
         private void CreateBall()
@@ -1812,7 +1831,7 @@ namespace FC2026.Core
             ballObject.transform.SetParent(transform);
             ballObject.transform.position = new Vector3(0f, 0.14f, 0f);
             ballObject.transform.localScale = Vector3.one * 0.22f;
-            ballObject.GetComponent<Renderer>().material = StadiumPresentation.CreateBallMaterial();
+            ballObject.GetComponent<Renderer>().sharedMaterial = TrackRuntimeAsset(StadiumPresentation.CreateBallMaterial());
             ballObject.AddComponent<Rigidbody>();
             ball = ballObject.AddComponent<BallController>();
             previousBallPosition = ballObject.transform.position;
@@ -1827,9 +1846,9 @@ namespace FC2026.Core
             var awaySecondary = awayClub != null ? ToColor(awayClub.SecondaryColor) : new Color(0.03f, 0.08f, 0.2f);
             if (homeClub != null && careerSave != null && homeClub.Id == careerSave.managedClubId)
             {
-                var activeKitSlot = CareerKitSystem.GetActiveMatchSlot(homeClub.Id);
-                homePrimary = CareerKitSystem.GetPrimary(homeClub.Id, activeKitSlot, homePrimary);
-                homeSecondary = CareerKitSystem.GetSecondary(homeClub.Id, activeKitSlot, homeSecondary);
+                var activeKitSlot = CareerKitSystem.GetActiveMatchSlot(careerSave, homeClub.Id);
+                homePrimary = CareerKitSystem.GetPrimary(careerSave, homeClub.Id, activeKitSlot, homePrimary);
+                homeSecondary = CareerKitSystem.GetSecondary(careerSave, homeClub.Id, activeKitSlot, homeSecondary);
             }
             if (homeClub != null && awayClub != null && ColorDistance(awayPrimary, homePrimary) < 0.4f)
             {
@@ -1844,16 +1863,16 @@ namespace FC2026.Core
             var awayShirt = CreateMaterial(awayPrimary, 0.32f);
             var homeKeeperColor = homeClub != null ? ToColor(homeClub.GoalkeeperColor) : new Color(0.95f, 0.65f, 0.08f);
             if (homeClub != null && careerSave != null && homeClub.Id == careerSave.managedClubId)
-                homeKeeperColor = CareerKitSystem.GetPrimary(homeClub.Id, 3, homeKeeperColor);
+                homeKeeperColor = CareerKitSystem.GetPrimary(careerSave, homeClub.Id, 3, homeKeeperColor);
             var homeKeeper = CreateMaterial(homeKeeperColor, 0.3f);
             var awayKeeper = CreateMaterial(awayClub != null ? ToColor(awayClub.GoalkeeperColor) : new Color(0.88f, 0.17f, 0.22f), 0.3f);
             var homeShorts = CreateMaterial(homeSecondary, 0.35f);
             var awayShorts = CreateMaterial(awaySecondary, 0.35f);
 
             var homeLineup = BuildLineup(
-                CareerTransferSystem.GetSquad(careerSave, homeClub != null ? homeClub.Id : string.Empty));
+                CareerTransferSystem.GetSquad(careerSave, homeClub != null ? homeClub.Id : string.Empty), true);
             var awayLineup = BuildLineup(
-                CareerTransferSystem.GetSquad(careerSave, awayClub != null ? awayClub.Id : string.Empty));
+                CareerTransferSystem.GetSquad(careerSave, awayClub != null ? awayClub.Id : string.Empty), false);
 
             for (var i = 0; i < homeFormation.Length; i++)
             {
@@ -1870,7 +1889,8 @@ namespace FC2026.Core
                     isUser,
                     1,
                     role,
-                    profile);
+                    profile,
+                    i + 1);
                 if (isUser)
                     userPlayer = created.GetComponent<FootballPlayerController>();
             }
@@ -1890,7 +1910,8 @@ namespace FC2026.Core
                     false,
                     -1,
                     role,
-                    profile);
+                    profile,
+                    i + 1);
             }
 
             opponentBaseTactic = ResolveOpponentBaseTactic();
@@ -1918,19 +1939,27 @@ namespace FC2026.Core
                 leftFooted: player != null && player.LeftFooted);
         }
 
-        private WorldPlayer[] BuildLineup(WorldPlayer[] squad)
+        private WorldPlayer[] BuildLineup(WorldPlayer[] squad, bool filterUnavailable = false)
         {
             var lineup = new WorldPlayer[homeFormation.Length];
             if (squad == null || squad.Length == 0)
                 return lineup;
 
-            var keepers = squad.Where(item => item != null && item.Position == PlayerPosition.Goalkeeper)
+            var pool = squad;
+            if (filterUnavailable && careerSave != null)
+            {
+                var fit = squad.Where(item => item != null && PlayerProgressionSystem.IsAvailableForSelection(careerSave, item.Id)).ToArray();
+                if (fit.Length >= 11)
+                    pool = fit;
+            }
+
+            var keepers = pool.Where(item => item != null && item.Position == PlayerPosition.Goalkeeper)
                 .OrderByDescending(item => item.Overall).ToArray();
-            var defenders = squad.Where(item => item != null && item.Position == PlayerPosition.Defender)
+            var defenders = pool.Where(item => item != null && item.Position == PlayerPosition.Defender)
                 .OrderByDescending(item => item.Overall).ToArray();
-            var midfielders = squad.Where(item => item != null && item.Position == PlayerPosition.Midfielder)
+            var midfielders = pool.Where(item => item != null && item.Position == PlayerPosition.Midfielder)
                 .OrderByDescending(item => item.Overall).ToArray();
-            var forwards = squad.Where(item => item != null && item.Position == PlayerPosition.Forward)
+            var forwards = pool.Where(item => item != null && item.Position == PlayerPosition.Forward)
                 .OrderByDescending(item => item.Overall).ToArray();
 
             var keeperIndex = 0;
@@ -2079,7 +2108,7 @@ namespace FC2026.Core
         }
 
         private GameObject CreatePlayer(string name, Vector3 start, Material shirt, Material shorts,
-            bool user, int attackDirection, PlayerRole role, PlayerMatchProfile profile)
+            bool user, int attackDirection, PlayerRole role, PlayerMatchProfile profile, int shirtNumber = -1)
         {
             var player = new GameObject(name);
             player.transform.SetParent(transform);
@@ -2097,44 +2126,23 @@ namespace FC2026.Core
             capsule.radius = 0.31f * profile.WidthScale;
             capsule.center = new Vector3(0, capsule.height / 2f, 0);
 
-            var torso = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-            torso.name = "3D Body";
-            torso.transform.SetParent(player.transform);
-            torso.transform.localPosition = new Vector3(0, 0.9f * profile.HeightScale, 0);
-            torso.transform.localScale = new Vector3(0.62f * profile.WidthScale, 0.9f * profile.HeightScale, 0.5f * profile.WidthScale);
-            torso.GetComponent<Renderer>().material = shirt;
-            Destroy(torso.GetComponent<Collider>());
-
-            var lower = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            lower.name = "Shorts";
-            lower.transform.SetParent(player.transform);
-            lower.transform.localPosition = new Vector3(0, 0.78f * profile.HeightScale, 0);
-            lower.transform.localScale = new Vector3(0.62f * profile.WidthScale, 0.34f, 0.46f * profile.WidthScale);
-            lower.GetComponent<Renderer>().material = shorts;
-            Destroy(lower.GetComponent<Collider>());
-
-            var resolvedSkinTone = profile.SkinTone;
-            var resolvedHairColor = profile.HairColor;
-            var skin = CreateMaterial(SkinColorFor(resolvedSkinTone), 0.38f);
-            var head = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            head.name = "Head";
-            head.transform.SetParent(player.transform);
-            head.transform.localPosition = new Vector3(0, 1.95f * profile.HeightScale, 0.04f);
-            head.transform.localScale = Vector3.one * 0.42f;
-            head.GetComponent<Renderer>().material = skin;
-            Destroy(head.GetComponent<Collider>());
-
-            var hair = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            hair.name = "Hair";
-            hair.transform.SetParent(head.transform);
-            hair.transform.localPosition = new Vector3(0, 0.34f, -0.02f);
-            hair.transform.localScale = new Vector3(1.02f, 0.45f, 1.02f);
-            hair.GetComponent<Renderer>().material = CreateMaterial(HairColorFor(resolvedHairColor), 0.52f);
-            Destroy(hair.GetComponent<Collider>());
-
             var controller = player.AddComponent<FootballPlayerController>();
             controller.Configure(role, start, attackDirection, profile);
+            controller.SetAppearance(shirt, shorts, shirtNumber);
             controller.SetUserControlled(user);
+
+            var styleSeed = (WorldHash.Combine(name) & 0xFFFFFFu) / 16777216f;
+            FootballVisualFactory.EnsureAnimatedRig(
+                player,
+                role == PlayerRole.Goalkeeper,
+                styleSeed,
+                false,
+                profile.SkinTone,
+                profile.HairColor,
+                profile.FaceVariant,
+                shirt,
+                shorts,
+                shirtNumber);
 
             var ai = player.AddComponent<SimpleFootballAI>();
             ai.Configure(start, attackDirection, role, role == PlayerRole.Goalkeeper ? 0.9f : profile.Pace);
@@ -2167,10 +2175,17 @@ namespace FC2026.Core
 
         private Material CreateMaterial(Color color, float smoothness)
         {
-            var shader = Shader.Find("Standard") ?? Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Sprites/Default");
-            var material = new Material(shader) { color = color };
-            if (material.HasProperty("_Smoothness")) material.SetFloat("_Smoothness", smoothness);
-            return material;
+            return TrackRuntimeAsset(RuntimeMaterialUtility.CreateLitMaterial(color, smoothness));
+        }
+
+        private T TrackRuntimeAsset<T>(T asset) where T : Object
+        {
+            if (asset != null)
+            {
+                var owner = GetComponent<RuntimeAssetOwner>() ?? gameObject.AddComponent<RuntimeAssetOwner>();
+                owner.Track(asset);
+            }
+            return asset;
         }
 
         public bool HandleRestartDoubleTouch(FootballPlayerController taker)
@@ -2273,6 +2288,7 @@ namespace FC2026.Core
             commentary = $"GOAL for {scoringName}! The crowd erupts!";
             nextCommentaryAt = matchElapsed + 14f;
             goalBannerUntil = Time.time + 2.4f;
+            MatchAudioManager.Instance?.PlayGoalCelebration();
             StartCoroutine(ResetAfterGoal(homeGoal));
         }
 
@@ -2383,6 +2399,19 @@ namespace FC2026.Core
                     var pauseRect = new Rect(safeArea.xMax - pauseSize - 12f, safeTop + 12f, pauseSize, pauseSize);
                     if (GUI.Button(pauseRect, "II", pauseIconStyle))
                         PauseMatch();
+
+                    if (broadcastCamera != null)
+                    {
+                        var camW = Mathf.Clamp(safeArea.width * 0.14f, 88f, 128f);
+                        var camRect = new Rect(pauseRect.x - camW - 8f, pauseRect.y + (pauseSize - 34f) * 0.5f, camW, 34f);
+                        if (GUI.Button(camRect, $"CAM: {broadcastCamera.CurrentModeLabel}", buttonStyle))
+                            broadcastCamera.CycleCameraMode();
+
+                        var audioW = 68f;
+                        var audioRect = new Rect(camRect.x - audioW - 6f, camRect.y, audioW, 34f);
+                        if (GUI.Button(audioRect, MatchAudioManager.IsMuted ? "MUTE" : "SFX", buttonStyle))
+                            MatchAudioManager.ToggleMute();
+                    }
                 }
                 if (Application.isMobilePlatform)
                     DrawMobileControls();
@@ -2398,7 +2427,7 @@ namespace FC2026.Core
                 var safeBottom = Screen.height - desktopSafeArea.yMin;
                 GUI.Label(new Rect(desktopSafeArea.xMin + 18f, safeBottom - 48f,
                     Mathf.Max(0f, desktopSafeArea.width - 36f), 36f),
-                    "WASD / arrows: move   •   Shift: sprint   •   Space: shoot   •   E: pass/hold lob   •   R: lob   •   Q: through ball   •   F: cross   •   G: teammate run / E+G: pass & follow   •   Corner: Enter to deliver   •   Hold Z: avoid, hold V: shield   •   X: tackle   •   C: call pressure   •   V: shield   •   B: low shot   •   Tab: switch   •   P / Esc: pause",
+                    "WASD / arrows: move   •   Shift: sprint   •   Space: shoot   •   E: pass/hold lob   •   R: lob   •   Q: through ball   •   F: cross   •   G: teammate run / E+G: pass & follow   •   Corner: Enter to deliver   •   Hold Z: avoid, hold V: shield   •   X: tackle   •   C: call pressure   •   V: shield   •   B: low shot   •   Tab: switch   •   K: camera   •   P / Esc: pause",
                     helpStyle);
             }
 
@@ -2440,7 +2469,7 @@ namespace FC2026.Core
                     pausePanelHeight,
                     12f);
                 GUI.Box(panel, string.Empty, panelStyle);
-                GUI.Label(new Rect(panel.x + 56f, panel.y + 12f, panel.width - 112f, 20f), "SOCCER 27",
+                GUI.Label(new Rect(panel.x + 56f, panel.y + 12f, panel.width - 112f, 20f), "FOOTBALL MANAGER LIFE",
                     brandStyle);
 
                 var title = confirmRestart ? "RESTART MATCH?" : confirmAbandon ? "LEAVE MATCH?" : "MATCH PAUSED";
@@ -2464,9 +2493,9 @@ namespace FC2026.Core
                 var buttonWidth = panel.width * 0.72f;
                 const float buttonGap = 5f;
                 var buttonHeight = compactPauseLayout
-                    ? Mathf.Clamp((panel.height - 212f) / 4f, 22f, 42f)
-                    : Mathf.Clamp((panel.height - 230f) / 6f, 30f, 42f);
-                var buttonY = panel.y + (compactPauseLayout ? 190f : 198f);
+                    ? Mathf.Clamp((panel.height - 222f) / 5f, 22f, 36f)
+                    : Mathf.Clamp((panel.height - 236f) / 7f, 28f, 38f);
+                var buttonY = panel.y + (compactPauseLayout ? 188f : 194f);
 
                 if (confirm)
                 {
@@ -2520,6 +2549,19 @@ namespace FC2026.Core
                         ApplyCpuDifficulty(nextDifficulty);
                     buttonY += buttonHeight + buttonGap;
 
+                    if (GUI.Button(new Rect(buttonX, buttonY, halfButtonWidth, buttonHeight),
+                        $"GFX: {MatchGraphicsQuality.ActiveTier}", buttonStyle))
+                    {
+                        MatchGraphicsQuality.CycleTier();
+                        broadcastCamera?.RefreshQualitySettings();
+                        StadiumPresentation.ConfigurePostProcessingVolume(transform);
+                    }
+                    if (GUI.Button(new Rect(buttonX + halfButtonWidth + buttonGap, buttonY,
+                        halfButtonWidth, buttonHeight),
+                        broadcastCamera != null ? $"CAM: {broadcastCamera.CurrentModeLabel}" : "CAM: BROADCAST", buttonStyle))
+                        broadcastCamera?.CycleCameraMode();
+                    buttonY += buttonHeight + buttonGap;
+
                     var nextTeammateDifficulty = (MatchDifficultyPreset)(((int)selectedTeammateDifficulty + 1) % 3);
                     var teammateDifficultyName = selectedTeammateDifficulty switch
                     {
@@ -2527,9 +2569,13 @@ namespace FC2026.Core
                         MatchDifficultyPreset.Standard => "STANDARD",
                         _ => "HARD"
                     };
-                    if (GUI.Button(new Rect(buttonX, buttonY, buttonWidth, buttonHeight),
+                    if (GUI.Button(new Rect(buttonX, buttonY, halfButtonWidth, buttonHeight),
                         $"TEAM AI: {teammateDifficultyName}", buttonStyle))
                         ApplyTeammateCpuDifficulty(nextTeammateDifficulty);
+                    if (GUI.Button(new Rect(buttonX + halfButtonWidth + buttonGap, buttonY,
+                        halfButtonWidth, buttonHeight),
+                        MatchAudioManager.IsMuted ? "AUDIO: MUTED" : "AUDIO: ON", buttonStyle))
+                        MatchAudioManager.ToggleMute();
                     buttonY += buttonHeight + buttonGap;
 
                     if (GUI.Button(new Rect(buttonX, buttonY, halfButtonWidth, buttonHeight),
@@ -2541,6 +2587,7 @@ namespace FC2026.Core
                 }
                 else
                 {
+                    var halfButtonWidth = (buttonWidth - buttonGap) * 0.5f;
                     if (GUI.Button(new Rect(buttonX, buttonY, buttonWidth, buttonHeight),
                         "RESUME MATCH", flowButtonStyle))
                         ResumeMatch();
@@ -2565,10 +2612,9 @@ namespace FC2026.Core
                         MatchDifficultyPreset.Standard => "STANDARD",
                         _ => "HARD"
                     };
-                    if (GUI.Button(new Rect(buttonX, buttonY, buttonWidth, buttonHeight),
-                        $"CPU LEVEL: {difficultyName}", buttonStyle))
+                    if (GUI.Button(new Rect(buttonX, buttonY, halfButtonWidth, buttonHeight),
+                        $"CPU: {difficultyName}", buttonStyle))
                         ApplyCpuDifficulty(nextDifficulty);
-                    buttonY += buttonHeight + buttonGap;
 
                     var nextTeammateDifficulty = (MatchDifficultyPreset)(((int)selectedTeammateDifficulty + 1) % 3);
                     var teammateDifficultyName = selectedTeammateDifficulty switch
@@ -2577,9 +2623,27 @@ namespace FC2026.Core
                         MatchDifficultyPreset.Standard => "STANDARD",
                         _ => "HARD"
                     };
-                    if (GUI.Button(new Rect(buttonX, buttonY, buttonWidth, buttonHeight),
-                        $"TEAMMATE CPU: {teammateDifficultyName}", buttonStyle))
+                    if (GUI.Button(new Rect(buttonX + halfButtonWidth + buttonGap, buttonY,
+                        halfButtonWidth, buttonHeight), $"TEAM AI: {teammateDifficultyName}", buttonStyle))
                         ApplyTeammateCpuDifficulty(nextTeammateDifficulty);
+                    buttonY += buttonHeight + buttonGap;
+
+                    if (GUI.Button(new Rect(buttonX, buttonY, buttonWidth, buttonHeight),
+                        $"GRAPHICS: {MatchGraphicsQuality.ActiveTierLabel}", buttonStyle))
+                    {
+                        MatchGraphicsQuality.CycleTier();
+                        broadcastCamera?.RefreshQualitySettings();
+                        StadiumPresentation.ConfigurePostProcessingVolume(transform);
+                    }
+                    buttonY += buttonHeight + buttonGap;
+
+                    if (GUI.Button(new Rect(buttonX, buttonY, halfButtonWidth, buttonHeight),
+                        broadcastCamera != null ? $"CAM: {broadcastCamera.CurrentModeLabel}" : "CAM: BROADCAST", buttonStyle))
+                        broadcastCamera?.CycleCameraMode();
+                    if (GUI.Button(new Rect(buttonX + halfButtonWidth + buttonGap, buttonY,
+                        halfButtonWidth, buttonHeight),
+                        MatchAudioManager.IsMuted ? "AUDIO: MUTED" : "AUDIO: ON", buttonStyle))
+                        MatchAudioManager.ToggleMute();
                     buttonY += buttonHeight + buttonGap;
 
                     if (GUI.Button(new Rect(buttonX, buttonY, buttonWidth, buttonHeight),
@@ -2600,7 +2664,7 @@ namespace FC2026.Core
                     Mathf.Min(Mathf.Max(Screen.height * 0.5f, 408f), 440f),
                     12f);
                 GUI.Box(panel, string.Empty, panelStyle);
-                GUI.Label(new Rect(panel.x + 12f, panel.y + 10f, panel.width - 24f, 20f), "SOCCER 27",
+                GUI.Label(new Rect(panel.x + 12f, panel.y + 10f, panel.width - 24f, 20f), "FOOTBALL MANAGER LIFE",
                     brandStyle);
                 GUI.Label(new Rect(panel.x + 12f, panel.y + 30f, panel.width - 24f, 42f), "HALF TIME",
                     fullTimeStyle);
@@ -2639,7 +2703,7 @@ namespace FC2026.Core
                         cupShootoutPending ? 412f : 384f),
                     12f);
                 GUI.Box(panel, string.Empty, panelStyle);
-                GUI.Label(new Rect(panel.x + 12f, panel.y + 12f, panel.width - 24f, 20f), "SOCCER 27",
+                GUI.Label(new Rect(panel.x + 12f, panel.y + 12f, panel.width - 24f, 20f), "FOOTBALL MANAGER LIFE",
                     brandStyle);
                 GUI.Label(new Rect(panel.x + 12f, panel.y + 32f, panel.width - 24f, 42f),
                     cupShootoutPending ? "PENALTIES" : "FULL TIME", fullTimeStyle);
@@ -2841,9 +2905,9 @@ namespace FC2026.Core
                 // The managed club always plays the left/home side of this scene,
                 // so homeScore belongs to the user regardless of the fixture venue.
                 if (!CareerLeagueSystem.CompleteNextFixture(save, homeScore, awayScore))
-                    Debug.LogWarning("FC 2026: could not apply this match to the career.");
+                    Debug.LogWarning("Football Manager Life: could not apply this match to the career.");
                 else if (!CareerSaveSystem.Save(save))
-                    Debug.LogWarning("FC 2026: match finished, but career result could not be saved.");
+                    Debug.LogWarning("Football Manager Life: match finished, but career result could not be saved.");
             }
             // The hub and match manager share this root. Preserve it and remove only generated children.
             for (var i = transform.childCount - 1; i >= 0; i--)

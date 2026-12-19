@@ -13,7 +13,7 @@ namespace FC2026.Core
     /// season. Only the managed league table is saved; clubs, squads and
     /// fixtures come from the deterministic world database.
     /// </summary>
-    public sealed class CareerHubManager : MonoBehaviour
+    public sealed partial class CareerHubManager : MonoBehaviour
     {
         private static readonly string[] Confederations = { "UEFA", "CONMEBOL", "CONCACAF", "CAF", "AFC", "OFC" };
         private const int InitialBudget = 15000000;
@@ -128,6 +128,21 @@ namespace FC2026.Core
             var panel = HubTheme.CenteredPanel(820f, 680f, 16f);
             GUI.Box(panel, string.Empty, panelStyle);
 
+            if (showSaveSlots)
+            {
+                DrawSaveSlots(panel);
+                return;
+            }
+            if (showAdminMatchSim)
+            {
+                DrawAdminMatchSim(panel);
+                return;
+            }
+            if (showNegotiationModal)
+            {
+                DrawNegotiationScreen(panel);
+                return;
+            }
             if (showHomeScreen)
             {
                 DrawHomeScreen(panel);
@@ -136,6 +151,21 @@ namespace FC2026.Core
             if (confirmNewCareer)
             {
                 DrawNewCareerConfirmation(panel);
+                return;
+            }
+            if (showTrainingCenter)
+            {
+                DrawTrainingCenter(panel);
+                return;
+            }
+            if (showScoutingNetwork)
+            {
+                DrawScoutingNetwork(panel);
+                return;
+            }
+            if (showCalendarInbox)
+            {
+                DrawCalendarInbox(panel);
                 return;
             }
             if (showLeagueTable)
@@ -321,8 +351,8 @@ namespace FC2026.Core
             var league = save == null ? null : CareerLeagueSystem.GetManagedLeague(save);
             var country = league == null ? null : WorldDatabase.GetCountry(league.CountryId);
 
-            GUI.Label(new Rect(x, panel.y + 14f, width * 0.62f, 46f), "SOCCER 27", titleStyle);
-            GUI.Label(new Rect(x, panel.y + 58f, width * 0.62f, 20f), "YOUR CLUB. YOUR STORY.", tileCaptionStyle);
+            GUI.Label(new Rect(x, panel.y + 14f, width * 0.66f, 46f), "FOOTBALL MANAGER LIFE", titleStyle);
+            GUI.Label(new Rect(x, panel.y + 58f, width * 0.66f, 20f), "MANAGE YOUR CLUB. LEAD ON THE PITCH.", tileCaptionStyle);
 
             var chipFont = HubTheme.ResponsiveFontSize(62f, 10, 14);
             var moneyChipWidth = Mathf.Clamp(width * 0.17f, 120f, 150f);
@@ -335,7 +365,7 @@ namespace FC2026.Core
                     moneyChipWidth, chipHeight),
                     CareerTransferSystem.FormatMoney(save.transferBudget), HubTheme.GoldTextColor, chipFont);
                 HubTheme.Chip(new Rect(x + width - seasonChipWidth, chipY, seasonChipWidth, chipHeight),
-                    $"SEASON {save.season}  •  WEEK {save.matchweek}", HubTheme.AccentTextColor, chipFont);
+                    $"SLOT {CareerSaveSystem.ActiveSlot}  •  S{save.season} W{save.matchweek}", HubTheme.AccentTextColor, chipFont);
             }
             else
             {
@@ -366,7 +396,10 @@ namespace FC2026.Core
             {
                 showHomeScreen = false;
                 if (save == null)
+                {
+                    targetCareerSlot = CareerSaveSystem.ActiveSlot;
                     showClubBrowser = true;
+                }
             }
 
             y += careerHeight + 8f;
@@ -388,7 +421,12 @@ namespace FC2026.Core
 
             var settingsHeight = Mathf.Clamp(panel.height * 0.06f, 38f, 50f);
             var settingsY = panel.yMax - settingsHeight - 18f;
-            if (DrawMenuTile(new Rect(railX, settingsY, railWidth, settingsHeight), "G", "SETTINGS", null, false))
+            if (DrawMenuTile(new Rect(railX, settingsY, halfWidth, settingsHeight), "L", "SAVE SLOTS", null, false))
+            {
+                slotsScroll = Vector2.zero;
+                showSaveSlots = true;
+            }
+            if (DrawMenuTile(new Rect(railX + halfWidth + 8f, settingsY, halfWidth, settingsHeight), "G", "SETTINGS", null, false))
             {
                 showHomeScreen = false;
                 showSettingsScreen = true;
@@ -418,8 +456,8 @@ namespace FC2026.Core
             var compact = panel.height < 440f;
             var brandY = panel.y + (compact ? 12f : 24f);
             var brandHeight = compact ? 40f : 54f;
-            GUI.Label(new Rect(x, brandY, width, brandHeight), "SOCCER 27", titleStyle);
-            GUI.Label(new Rect(x, brandY + brandHeight, width, 22f), "YOUR CLUB. YOUR STORY.", tileCaptionStyle);
+            GUI.Label(new Rect(x, brandY, width, brandHeight), "FOOTBALL MANAGER LIFE", titleStyle);
+            GUI.Label(new Rect(x, brandY + brandHeight, width, 22f), "MANAGE YOUR CLUB. LEAD ON THE PITCH.", tileCaptionStyle);
 
             var gap = compact ? 7f : 9f;
             var y = panel.y + (compact ? 80f : 110f);
@@ -440,7 +478,10 @@ namespace FC2026.Core
             {
                 showHomeScreen = false;
                 if (save == null)
+                {
+                    targetCareerSlot = CareerSaveSystem.ActiveSlot;
                     showClubBrowser = true;
+                }
             }
 
             y += heroHeight + gap + 2f;
@@ -463,7 +504,12 @@ namespace FC2026.Core
 
             var settingsHeight = compact ? 32f : 40f;
             var settingsY = panel.yMax - settingsHeight - (compact ? 12f : 18f);
-            if (GUI.Button(new Rect(x, settingsY, width, settingsHeight), "SETTINGS", buttonStyle))
+            if (GUI.Button(new Rect(x, settingsY, cardWidth, settingsHeight), "SAVE SLOTS", buttonStyle))
+            {
+                slotsScroll = Vector2.zero;
+                showSaveSlots = true;
+            }
+            if (GUI.Button(new Rect(x + cardWidth + cardGap, settingsY, cardWidth, settingsHeight), "SETTINGS", buttonStyle))
             {
                 showHomeScreen = false;
                 showSettingsScreen = true;
@@ -676,29 +722,62 @@ namespace FC2026.Core
                 showHomeScreen = true;
             });
 
-            var rowHeight = Mathf.Clamp(panel.height * 0.12f, 40f, 70f);
+            var footerY = panel.yMax - 54f;
+            var viewHeight = Mathf.Max(60f, footerY - y - 8f);
+            var rowHeight = Mathf.Clamp(panel.height * 0.095f, 38f, 50f);
             var gap = 8f;
             var settings = new[]
             {
                 "MATCH CONTROLS",
-                "Mobile: left stick to move, right buttons to pass, shoot, tackle and sprint.",
-                "Desktop: WASD or arrows to move; Shift to sprint; Space to shoot; E to pass; X to tackle.",
+                "Mobile: left stick to move, right buttons to pass, shoot, tackle and sprint. Top CAM button switches camera.",
+                "Desktop: WASD/Arrows move; Shift sprint; Space shoot; E pass; X tackle; K cycle camera; P/Esc pause.",
                 "MATCH DISPLAY",
-                "The match automatically uses landscape orientation on supported mobile devices."
+                "URP Mobile pipeline dynamically manages 30/60 FPS, stadium lighting, and landscape orientation."
             };
+            var totalContentHeight = (rowHeight + gap) * 2f + 4f + 30f * 2f + 42f * 3f + gap * settings.Length;
+            var innerW = width - 16f;
+            var scrollPos = GUI.BeginScrollView(new Rect(x, y, width, viewHeight),
+                new Vector2(0f, PlayerPrefs.GetFloat("fml.settings.scroll", 0f)),
+                new Rect(0f, 0f, innerW, totalContentHeight));
+            var sy = 0f;
+
+            // Interactive graphics, camera & audio controls
+            if (GUI.Button(new Rect(0f, sy, innerW, rowHeight),
+                $"GRAPHICS PRESET: {MatchGraphicsQuality.ActiveTierLabel}", primaryButtonStyle))
+                MatchGraphicsQuality.CycleTier();
+            sy += rowHeight + gap;
+
+            var halfW = (innerW - gap) * 0.5f;
+            var camModeIndex = Mathf.Clamp(PlayerPrefs.GetInt("fml.camera.mode", 0), 0, 2);
+            var camModeName = camModeIndex == 1 ? "TACTICAL" : camModeIndex == 2 ? "TOUCHLINE" : "BROADCAST";
+            if (GUI.Button(new Rect(0f, sy, halfW, rowHeight),
+                $"CAMERA: {camModeName}", buttonStyle))
+            {
+                PlayerPrefs.SetInt("fml.camera.mode", (camModeIndex + 1) % 3);
+                PlayerPrefs.Save();
+            }
+
+            if (GUI.Button(new Rect(halfW + gap, sy, halfW, rowHeight),
+                MatchAudioManager.IsMuted ? "MATCH AUDIO: MUTED" : "MATCH AUDIO: ON", buttonStyle))
+                MatchAudioManager.ToggleMute();
+            sy += rowHeight + gap + 4f;
+
             for (var i = 0; i < settings.Length; i++)
             {
                 var emphasis = i == 0 || i == 3;
-                var height = emphasis ? rowHeight * 0.72f : Mathf.Max(38f, rowHeight - 10f);
-                var rect = new Rect(x, y, width, height);
+                var height = emphasis ? 30f : 42f;
+                var rect = new Rect(0f, sy, innerW, height);
                 GUI.Box(rect, GUIContent.none, emphasis ? heroCardStyle : cardStyle);
                 GUI.Label(new Rect(rect.x + 14f, rect.y, rect.width - 28f, rect.height), settings[i],
                     emphasis ? tileLabelStyle : bodyStyle);
-                y += height + gap;
+                sy += height + gap;
             }
 
-            var footerY = panel.yMax - 54f;
-            if (GUI.Button(new Rect(x, footerY, width, 44f), "BACK TO SOCCER 27", primaryButtonStyle))
+            GUI.EndScrollView();
+            if (Mathf.Abs(scrollPos.y - PlayerPrefs.GetFloat("fml.settings.scroll", 0f)) > 0.5f)
+                PlayerPrefs.SetFloat("fml.settings.scroll", scrollPos.y);
+
+            if (GUI.Button(new Rect(x, footerY, width, 44f), "BACK TO MAIN MENU", primaryButtonStyle))
             {
                 showSettingsScreen = false;
                 showHomeScreen = true;
@@ -744,7 +823,7 @@ namespace FC2026.Core
 
             var headerY = DrawHeader(panel,
                 club.Name.ToUpperInvariant(),
-                $"{league.Name}  •  {country?.Name ?? club.CountryId}  •  SEASON {save.season}  •  WEEK {save.matchweek}/{WorldDatabase.MatchweeksPerSeason}  •  POSITION {position}/{ranked.Length}",
+                $"{league.Name}  •  {SeasonCalendarSystem.GetDateLabel(save)}  •  POS {position}/{ranked.Length}  •  REP {save.manager?.reputation ?? 50}  •  {TransferWindowSystem.GetWindowStatusLabel(save)}",
                 true, () => showHomeScreen = true, 352f, dashboardCaptionStyle);
 
             var chipFont = HubTheme.ResponsiveFontSize(62f, 10, 15);
@@ -756,7 +835,7 @@ namespace FC2026.Core
 
             var tabGap = 6f;
             var tabHeight = Mathf.Clamp(panel.height * 0.06f, 28f, 38f);
-            var tabWidth = (width - tabGap * 3f) / 4f;
+            var tabWidth = (width - tabGap * 4f) / 5f;
             if (GUI.Button(new Rect(x, headerY, tabWidth, tabHeight), "OVERVIEW", accentButtonStyle))
             {
             }
@@ -766,40 +845,44 @@ namespace FC2026.Core
                 OpenTransfers();
             if (GUI.Button(new Rect(x + (tabWidth + tabGap) * 3f, headerY, tabWidth, tabHeight), "SQUAD", buttonStyle))
                 showSquadManagement = true;
+            if (GUI.Button(new Rect(x + (tabWidth + tabGap) * 4f, headerY, tabWidth, tabHeight), "TRAINING", buttonStyle))
+                showTrainingCenter = true;
 
             y = headerY + tabHeight + 8f;
             var gap = 10f;
-            var cardHeight = Mathf.Clamp(panel.height * 0.31f, 116f, 196f);
+            var cardHeight = Mathf.Clamp(panel.height * 0.28f, 110f, 184f);
             var half = (width - gap) / 2f;
             DrawSeasonCard(new Rect(x, y, half, cardHeight), club, league, position, ranked.Length);
             DrawNextFixtureCard(new Rect(x + half + gap, y, half, cardHeight), next);
 
             y += cardHeight + 10f;
-            var footerHeight = 30f;
-            var buttonsBottom = panel.yMax - footerHeight - 12f;
-            var buttonHeight = Mathf.Max(38f, (buttonsBottom - y - 8f) / 2f);
-            var cardWidth = (width - gap * 2f) / 3f;
-            if (DrawMenuTile(new Rect(x, y, cardWidth, buttonHeight), "S", "SQUAD & TACTICS", null, false))
+            var footerHeight = 32f;
+            var buttonsBottom = panel.yMax - footerHeight - 14f;
+            var buttonHeight = Mathf.Max(36f, (buttonsBottom - y - 8f) / 2f);
+            var cardWidth = (width - gap * 3f) / 4f;
+            if (DrawMenuTile(new Rect(x, y, cardWidth, buttonHeight), "S", "SQUAD", null, false))
                 showSquadManagement = true;
-            if (DrawMenuTile(new Rect(x + cardWidth + gap, y, cardWidth, buttonHeight), "M", "PLAYER MARKET", null, false))
+            if (DrawMenuTile(new Rect(x + cardWidth + gap, y, cardWidth, buttonHeight), "TR", "TRAINING", null, false))
+                showTrainingCenter = true;
+            if (DrawMenuTile(new Rect(x + (cardWidth + gap) * 2f, y, cardWidth, buttonHeight), "M", "MARKET", null, false))
                 OpenTransfers();
-            if (DrawMenuTile(new Rect(x + (cardWidth + gap) * 2f, y, cardWidth, buttonHeight), "T", "TOURNAMENTS", null, false))
-                showTournamentHub = true;
+            if (DrawMenuTile(new Rect(x + (cardWidth + gap) * 3f, y, cardWidth, buttonHeight), "SC", "SCOUTING", null, false))
+                showScoutingNetwork = true;
+
             var secondRowY = y + buttonHeight + 8f;
-            if (DrawMenuTile(new Rect(x, secondRowY, cardWidth, buttonHeight), "K", "KIT ROOM", null, false))
+            if (DrawMenuTile(new Rect(x, secondRowY, cardWidth, buttonHeight), "T", "CUPS & TABLE", null, false))
+                showTournamentHub = true;
+            if (DrawMenuTile(new Rect(x + cardWidth + gap, secondRowY, cardWidth, buttonHeight), "CA", "CALENDAR", null, false))
+                showCalendarInbox = true;
+            if (DrawMenuTile(new Rect(x + (cardWidth + gap) * 2f, secondRowY, cardWidth, buttonHeight), "K", "KIT ROOM", null, false))
             {
                 selectedKitSlot = 0;
                 showKitRoom = true;
             }
-            if (DrawMenuTile(new Rect(x + cardWidth + gap, secondRowY, cardWidth, buttonHeight), "H", "MY CLUB", null, false))
+            if (DrawMenuTile(new Rect(x + (cardWidth + gap) * 3f, secondRowY, cardWidth, buttonHeight), "SL", "SLOTS & CLUB", null, false))
             {
-                honoursScroll = Vector2.zero;
-                showHonours = true;
-            }
-            if (DrawMenuTile(new Rect(x + (cardWidth + gap) * 2f, secondRowY, cardWidth, buttonHeight), "W", "BROWSE WORLD", null, false))
-            {
-                browserCountryId = string.Empty;
-                showClubBrowser = true;
+                slotsScroll = Vector2.zero;
+                showSaveSlots = true;
             }
 
             if (!string.IsNullOrEmpty(save.lastTransferSummary) && panel.height >= 600f)
@@ -890,7 +973,7 @@ namespace FC2026.Core
             var cardWidth = (contentWidth - gap) / 2f;
             var actionHeight = 52f;
             var fixtureHeight = 74f;
-            var contentHeight = fixtureHeight + 10f + 3f * (actionHeight + gap);
+            var contentHeight = fixtureHeight + 10f + 5f * (actionHeight + gap);
             dashboardScroll = GUI.BeginScrollView(viewport, dashboardScroll,
                 new Rect(0f, 0f, contentWidth, contentHeight));
             var fixtureText = opponent == null ? "No fixture scheduled" :
@@ -900,19 +983,29 @@ namespace FC2026.Core
                 showMatchPreview = true;
             var cardY = fixtureHeight + 10f;
             if (GUI.Button(new Rect(0f, cardY, cardWidth, actionHeight), "SQUAD & TACTICS", buttonStyle)) showSquadManagement = true;
-            if (GUI.Button(new Rect(cardWidth + gap, cardY, cardWidth, actionHeight), "PLAYER MARKET", buttonStyle)) OpenTransfers();
+            if (GUI.Button(new Rect(cardWidth + gap, cardY, cardWidth, actionHeight), "TRAINING CENTER", buttonStyle)) showTrainingCenter = true;
+            cardY += actionHeight + gap;
+            if (GUI.Button(new Rect(0f, cardY, cardWidth, actionHeight), "PLAYER MARKET", buttonStyle)) OpenTransfers();
+            if (GUI.Button(new Rect(cardWidth + gap, cardY, cardWidth, actionHeight), "SCOUTING NETWORK", buttonStyle)) showScoutingNetwork = true;
             cardY += actionHeight + gap;
             if (GUI.Button(new Rect(0f, cardY, cardWidth, actionHeight), "COMPETITIONS", buttonStyle)) showTournamentHub = true;
-            if (GUI.Button(new Rect(cardWidth + gap, cardY, cardWidth, actionHeight), "KIT ROOM", buttonStyle))
+            if (GUI.Button(new Rect(cardWidth + gap, cardY, cardWidth, actionHeight), "CALENDAR & INBOX", buttonStyle)) showCalendarInbox = true;
+            cardY += actionHeight + gap;
+            if (GUI.Button(new Rect(0f, cardY, cardWidth, actionHeight), "KIT ROOM", buttonStyle))
             {
                 selectedKitSlot = 0;
                 showKitRoom = true;
             }
-            cardY += actionHeight + gap;
-            if (GUI.Button(new Rect(0f, cardY, cardWidth, actionHeight), "MY CLUB", buttonStyle))
+            if (GUI.Button(new Rect(cardWidth + gap, cardY, cardWidth, actionHeight), "MY CLUB", buttonStyle))
             {
                 honoursScroll = Vector2.zero;
                 showHonours = true;
+            }
+            cardY += actionHeight + gap;
+            if (GUI.Button(new Rect(0f, cardY, cardWidth, actionHeight), "SAVE SLOTS", buttonStyle))
+            {
+                slotsScroll = Vector2.zero;
+                showSaveSlots = true;
             }
             if (GUI.Button(new Rect(cardWidth + gap, cardY, cardWidth, actionHeight), "BROWSE WORLD", buttonStyle))
             {
@@ -956,10 +1049,20 @@ namespace FC2026.Core
 
             var rightX = profileCard.xMax + 12f;
             var rightWidth = Mathf.Max(60f, panel.xMax - 24f - rightX);
+            var pState = PlayerProgressionSystem.TryGetState(save, selectedPlayer.Id);
+            var contract = CareerTransferSystem.FindContract(save, selectedPlayer.Id);
+            var contractTag = contract != null
+                ? $"S{contract.expirySeason} ({CareerTransferSystem.FormatMoney(contract.weeklyWage)}/wk)"
+                : $"S{save.season + 2}";
+            var statusTag = pState != null && pState.injuryWeeksRemaining > 0
+                ? $"INJURED ({pState.injuryName}, {pState.injuryWeeksRemaining}w)"
+                : pState != null && pState.suspensionMatchesRemaining > 0
+                    ? $"SUSPENDED ({pState.suspensionMatchesRemaining} match)"
+                    : "FIT & AVAILABLE";
             GUI.Label(new Rect(rightX, contentTop + 2f, rightWidth, 32f),
                 selectedPlayer.Name.ToUpperInvariant(), cardValueStyle);
             GUI.Label(new Rect(rightX, contentTop + 34f, rightWidth, 22f),
-                $"{PositionLabel(selectedPlayer.Position)}   •   #{selectedPlayer.ShirtNumber}   •   AGE {selectedPlayer.Age}   •   {selectedPlayer.HeightCm} CM   •   {(selectedPlayer.LeftFooted ? "LEFT" : "RIGHT")} FOOT",
+                $"{PositionLabel(selectedPlayer.Position)}  •  #{selectedPlayer.ShirtNumber}  •  AGE {selectedPlayer.Age}  •  LV {pState?.level ?? 1} (POT {pState?.potential ?? PlayerProgressionSystem.ComputePotential(selectedPlayer)})  •  {contractTag}  •  {statusTag}",
                 cardCaptionStyle);
             HubTheme.Divider(new Rect(rightX, contentTop + 62f, rightWidth, 1f),
                 new Color32(0x1B, 0x4D, 0x70, 0xFF));
@@ -970,21 +1073,24 @@ namespace FC2026.Core
                 ("SHOOTING", selectedPlayer.Shooting),
                 ("PASSING", selectedPlayer.Passing),
                 ("DEFENDING", selectedPlayer.Defending),
-                ("PHYSICAL", selectedPlayer.Physical)
+                ("PHYSICAL", selectedPlayer.Physical),
+                ("FITNESS", pState?.fitness ?? 92),
+                ("MORALE", pState?.morale ?? 70),
+                ("FORM", pState?.form ?? 65)
             };
             var statsTop = contentTop + 72f;
-            var rowHeight = Mathf.Clamp(panel.height * 0.085f, 38f, 58f);
+            var rowHeight = Mathf.Clamp(panel.height * 0.075f, 34f, 48f);
             var viewportHeight = Mathf.Max(40f, footerY - statsTop - 6f);
             playerStatsScroll = GUI.BeginScrollView(new Rect(rightX, statsTop, rightWidth, viewportHeight),
                 playerStatsScroll, new Rect(0f, 0f, rightWidth - 16f, stats.Length * rowHeight));
             for (var i = 0; i < stats.Length; i++)
             {
-                var rect = new Rect(0f, i * rowHeight, rightWidth - 16f, rowHeight - 6f);
+                var rect = new Rect(0f, i * rowHeight, rightWidth - 16f, rowHeight - 5f);
                 GUI.Box(rect, GUIContent.none, cardStyle);
                 GUI.Label(new Rect(rect.x + 12f, rect.y + 4f, rect.width * 0.6f, 20f), stats[i].Item1, cardTitleStyle);
                 GUI.Label(new Rect(rect.xMax - 70f, rect.y + 2f, 58f, 24f), stats[i].Item2.ToString(), statValueStyle);
-                var bar = new Rect(rect.x + 12f, rect.yMax - 16f, rect.width - 24f, 6f);
-                HubTheme.Bar(bar, stats[i].Item2 / 99f, HubTheme.AccentColor);
+                var bar = new Rect(rect.x + 12f, rect.yMax - 14f, rect.width - 24f, 6f);
+                HubTheme.Bar(bar, stats[i].Item2 / 99f, i >= 5 ? HubTheme.PositiveColor : HubTheme.AccentColor);
             }
             GUI.EndScrollView();
 
@@ -1120,7 +1226,10 @@ namespace FC2026.Core
                 {
                     selectedKitSlot = i;
                     if (i < 3)
-                        CareerKitSystem.SetActiveMatchSlot(club.Id, i);
+                    {
+                        CareerKitSystem.SetActiveMatchSlot(save, club.Id, i);
+                        CareerSaveSystem.Save(save);
+                    }
                 }
             }
 
@@ -1132,7 +1241,7 @@ namespace FC2026.Core
             var preview = new Rect(x, previewY, width, previewHeight);
             GUI.Box(preview, GUIContent.none, heroCardStyle);
 
-            var presetIndex = CareerKitSystem.GetPreset(club.Id, selectedKitSlot);
+            var presetIndex = CareerKitSystem.GetPreset(save, club.Id, selectedKitSlot);
             var primary = CareerKitSystem.PreviewPrimary(presetIndex, ToColor(club.PrimaryColor));
             var secondary = CareerKitSystem.PreviewSecondary(presetIndex, ToColor(club.SecondaryColor));
             DrawKitShirt(preview, primary, secondary);
@@ -1157,7 +1266,7 @@ namespace FC2026.Core
                 HubTheme.RoundedShape(8));
             GUI.color = Color.white;
 
-            var activeKit = CareerKitSystem.GetActiveMatchSlot(club.Id);
+            var activeKit = CareerKitSystem.GetActiveMatchSlot(save, club.Id);
             GUI.Label(new Rect(x, preview.yMax + 4f, width, 18f),
                 $"MATCH KIT: {CareerKitSystem.SlotNames[activeKit]}  •  KEEPERS USE THEIR OWN PALETTE", cardCaptionStyle);
 
@@ -1184,7 +1293,8 @@ namespace FC2026.Core
                     CareerKitSystem.PresetNames[i], tileCaptionStyle);
                 if (GUI.Button(rect, GUIContent.none, hitboxStyle))
                 {
-                    CareerKitSystem.SetPreset(club.Id, selectedKitSlot, i);
+                    CareerKitSystem.SetPreset(save, club.Id, selectedKitSlot, i);
+                    CareerSaveSystem.Save(save);
                     notice = CareerKitSystem.SlotNames[selectedKitSlot] + " kit saved.";
                 }
             }
@@ -1307,7 +1417,9 @@ namespace FC2026.Core
             GUI.Label(new Rect(hero.x + 6f, leftCrest.yMax + 4f, sideWidth - 12f,
                 nameHeight), userClub?.Name ?? "YOUR CLUB", matchTeamStyle);
             GUI.Label(new Rect(hero.x + 6f, leftCrest.yMax + 4f + nameHeight,
-                sideWidth - 12f, 18f), $"{save.formationId}  •  {save.tacticalStyle}", cardCaptionStyle);
+                sideWidth - 12f, 18f),
+                $"STR {CareerLeagueSystem.ComputeClubEffectiveStrength(save, userClub?.Id)}  •  {save.formationId}  •  {save.tacticalStyle}",
+                cardCaptionStyle);
 
             var rightCrest = new Rect(hero.xMax - sideWidth * 0.5f - crestSize * 0.5f, leftCrest.y, crestSize, crestSize);
             if (opponent != null)
@@ -1319,7 +1431,8 @@ namespace FC2026.Core
                 nameHeight), opponent?.Name ?? "OPPONENT", matchTeamStyle);
             GUI.Label(new Rect(hero.xMax - sideWidth + 6f,
                 rightCrest.yMax + 4f + nameHeight, sideWidth - 12f, 18f),
-                opponent == null ? string.Empty : $"STRENGTH {opponent.Strength}", cardCaptionStyle);
+                opponent == null ? string.Empty : $"LIVE STR {CareerLeagueSystem.ComputeClubEffectiveStrength(save, opponent.Id)}",
+                cardCaptionStyle);
 
             var vsRect = new Rect(hero.x + sideWidth, leftCrest.y, hero.width - sideWidth * 2f, crestSize);
             GUI.Label(vsRect, "VS", matchVsStyle);
@@ -1336,7 +1449,7 @@ namespace FC2026.Core
                 noticeStyle);
 
             var chipY = hero.yMax + 8f;
-            var kitSlot = CareerKitSystem.GetActiveMatchSlot(save.managedClubId);
+            var kitSlot = CareerKitSystem.GetActiveMatchSlot(save, save.managedClubId);
             var chipFont = HubTheme.ResponsiveFontSize(64f, 10, 14);
             var chipGap = 8f;
             var chipHeight = Mathf.Clamp(footerY - chipY - 8f, 24f, 34f);
@@ -1344,15 +1457,17 @@ namespace FC2026.Core
             HubTheme.Chip(new Rect(x, chipY, chipWidth, chipHeight),
                 $"FORMATION  {save.formationId}  •  {save.tacticalStyle}", HubTheme.AccentTextColor, chipFont);
             HubTheme.Chip(new Rect(x + chipWidth + chipGap, chipY, chipWidth, chipHeight),
-                $"KIT  {CareerKitSystem.SlotNames[kitSlot]} / {CareerKitSystem.PresetNames[CareerKitSystem.GetPreset(save.managedClubId, kitSlot)]}",
+                $"KIT  {CareerKitSystem.SlotNames[kitSlot]} / {CareerKitSystem.PresetNames[CareerKitSystem.GetPreset(save, save.managedClubId, kitSlot)]}",
                 HubTheme.GoldTextColor, chipFont);
 
             var gap = 10f;
-            var half = (width - gap) / 2f;
+            var third = (width - gap * 2f) / 3f;
             var buttonHeight = compact ? 44f : 50f;
-            if (GUI.Button(new Rect(x, footerY, half, buttonHeight), "BACK", buttonStyle))
+            if (GUI.Button(new Rect(x, footerY, third, buttonHeight), "BACK", buttonStyle))
                 showMatchPreview = false;
-            if (GUI.Button(new Rect(x + half + gap, footerY, half, buttonHeight), "KICK OFF", primaryButtonStyle))
+            if (GUI.Button(new Rect(x + third + gap, footerY, third, buttonHeight), "ADMIN SIM (2D)", accentButtonStyle))
+                StartAdminMatchSim();
+            if (GUI.Button(new Rect(x + (third + gap) * 2f, footerY, third, buttonHeight), "PLAY 3D MATCH", primaryButtonStyle))
             {
                 showMatchPreview = false;
                 enabled = false;
@@ -1485,7 +1600,7 @@ namespace FC2026.Core
             GUI.Label(new Rect(x, footerY, save != null ? width * 0.5f : width * 0.5f, footerHeight),
                 "96 national top divisions", smallStyle);
             if (save == null && GUI.Button(new Rect(x + width * 0.5f, footerY, width * 0.5f, footerHeight),
-                "BACK TO SOCCER 27", buttonStyle))
+                "BACK TO MAIN MENU", buttonStyle))
             {
                 showClubBrowser = false;
                 showHomeScreen = true;
@@ -1566,8 +1681,12 @@ namespace FC2026.Core
             }
 
             var previous = save;
+            var slot = targetCareerSlot >= 1 && targetCareerSlot <= CareerSaveSystem.MaxSlots
+                ? targetCareerSlot
+                : CareerSaveSystem.ActiveSlot;
             save = new CareerSaveData
             {
+                saveSlot = slot,
                 worldSeed = WorldDatabase.DefaultWorldSeed,
                 leagueId = club.LeagueId,
                 managedClubId = club.Id,
@@ -1578,7 +1697,7 @@ namespace FC2026.Core
                 tacticalStyle = CareerFormationSystem.TacticalStyles[0]
             };
 
-            if (!CareerSaveSystem.Save(save))
+            if (!CareerSaveSystem.SaveToSlot(slot, save))
             {
                 save = previous;
                 notice = "Could not save the new career. Please try again.";
@@ -1736,8 +1855,8 @@ namespace FC2026.Core
 
             var lineup = BuildLineup(squad, formation);
             var positions = CareerFormationSystem.GetPositions(formation, mentality);
-            var primary = (Color32)CareerKitSystem.GetPrimary(save.managedClubId,
-                CareerKitSystem.GetActiveMatchSlot(save.managedClubId), Color.white);
+            var primary = (Color32)CareerKitSystem.GetPrimary(save, save.managedClubId,
+                CareerKitSystem.GetActiveMatchSlot(save, save.managedClubId), Color.white);
 
             var cardWidth = Mathf.Clamp(pitch.width * 0.13f, 40f, 70f);
             var cardHeight = Mathf.Clamp(pitch.height * 0.19f, 44f, 58f);
@@ -1951,8 +2070,8 @@ namespace FC2026.Core
             var club = CareerLeagueSystem.GetManagedClub(save);
             var squad = CareerTransferSystem.GetSquad(save, save.managedClubId);
 
-            var y = DrawHeader(panel, "TRANSFERS",
-                $"Budget {CareerTransferSystem.FormatMoney(save.transferBudget)}  •  Squad {squad.Length}/{CareerTransferSystem.MaxSquadSize}",
+            var y = DrawHeader(panel, "TRANSFERS & CONTRACTS",
+                $"Budget {CareerTransferSystem.FormatMoney(save.transferBudget)}  •  Squad {squad.Length}/{CareerTransferSystem.MaxSquadSize}  •  {TransferWindowSystem.GetWindowStatusLabel(save)}",
                 true, () =>
                 {
                     showTransfers = false;
@@ -2004,8 +2123,8 @@ namespace FC2026.Core
             var footerHeight = Mathf.Clamp(panel.height * 0.09f, 40f, 58f);
             var footerY = panel.yMax - footerHeight - 12f;
             var noticeHeight = Mathf.Clamp(panel.height * 0.045f, 20f, 28f);
-            var actionHeight = transfersShowSquad ? Mathf.Clamp(panel.height * 0.085f, 36f, 50f) : 0f;
-            var actionY = footerY - noticeHeight - actionHeight - (actionHeight > 0f ? 6f : 0f);
+            var actionHeight = Mathf.Clamp(panel.height * 0.085f, 36f, 50f);
+            var actionY = footerY - noticeHeight - actionHeight - 6f;
             var viewHeight = Mathf.Max(40f, actionY - listTop - 6f);
 
             if (transfersShowScout)
@@ -2022,6 +2141,8 @@ namespace FC2026.Core
 
             if (transfersShowSquad)
                 DrawSquadTransferActions(x, width, actionY, actionHeight, squad);
+            else
+                DrawMarketTransferActions(x, width, actionY, actionHeight);
 
             GUI.Label(new Rect(x, footerY - noticeHeight, width, noticeHeight), notice, smallStyle);
             if (GUI.Button(new Rect(x, footerY, width, footerHeight), "BACK TO CAREER", buttonStyle))
@@ -2046,8 +2167,8 @@ namespace FC2026.Core
                             CareerTransferSystem.MaxSquadSize;
             var wageBill = CareerTransferSystem.WageBill(save);
             var wageCeiling = CareerTransferSystem.WageBudget(CareerLeagueSystem.GetManagedClub(save));
-            var ownKit = (Color32)CareerKitSystem.GetPrimary(save.managedClubId,
-                CareerKitSystem.GetActiveMatchSlot(save.managedClubId), Color.white);
+            var ownKit = (Color32)CareerKitSystem.GetPrimary(save, save.managedClubId,
+                CareerKitSystem.GetActiveMatchSlot(save, save.managedClubId), Color.white);
 
             transferScroll = GUI.BeginScrollView(area, transferScroll,
                 new Rect(0f, 0f, usable, rows * (cardHeight + gap)));
@@ -2059,9 +2180,10 @@ namespace FC2026.Core
                 {
                     var player = squad[i];
                     var expiry = CareerTransferSystem.ContractExpiry(save, player.Id);
-                    var clicked = DrawTransferCard(rect, player, ownKit, $"CONTRACT S{expiry}",
+                    var wage = CareerTransferSystem.WageForContract(save, player);
+                    var clicked = DrawTransferCard(rect, player, ownKit, $"S{expiry} • {CareerTransferSystem.FormatMoney(wage)}/wk",
                         CareerTransferSystem.FormatMoney(CareerTransferSystem.MarketValue(player)),
-                        false, false, player.Id == selectedTransferPlayerId);
+                        false, false, player.Id == selectedTransferPlayerId, player.Overall.ToString());
                     if (clicked)
                     {
                         selectedTransferPlayerId = player.Id;
@@ -2072,8 +2194,11 @@ namespace FC2026.Core
                 else
                 {
                     var target = targets[i];
+                    var selected = target.Player.Id == selectedTransferPlayerId;
                     var armed = target.Player.Id == pendingTransferPlayerId && pendingTransferAction == "SIGN";
+                    var windowClosed = !TransferWindowSystem.CanSignPlayerNow(save, target.Player.Id, out _);
                     var blocked = squadFull
+                                  || windowClosed
                                   || target.Price > save.transferBudget
                                   || wageBill + target.Wage > wageCeiling;
                     var targetClub = string.IsNullOrEmpty(target.ClubId)
@@ -2086,28 +2211,22 @@ namespace FC2026.Core
                     var priceLine = premium > 0
                         ? $"{CareerTransferSystem.FormatMoney(target.Price)} (+{premium}%)"
                         : CareerTransferSystem.FormatMoney(target.Price);
+                    var ovrDisplay = ScoutingNetworkSystem.GetDisplayOverall(save, target.Player);
                     var clicked = DrawTransferCard(rect, target.Player,
                         targetClub == null ? new Color32(0x3F, 0x57, 0x6B, 0xFF) : ToColor32(targetClub.PrimaryColor),
-                        detailLine, priceLine, armed, blocked, false);
+                        detailLine, priceLine, armed, blocked, selected, ovrDisplay);
                     if (!clicked)
                         continue;
-                    if (armed || blocked)
-                    {
-                        ExecuteTransfer("SIGN", target.Player.Id);
-                    }
-                    else
-                    {
-                        pendingTransferPlayerId = target.Player.Id;
-                        pendingTransferAction = "SIGN";
-                        notice = "Tap again to confirm the signing of " + target.Player.Name + ".";
-                    }
+
+                    selectedTransferPlayerId = target.Player.Id;
+                    notice = $"{target.Player.Name} selected — tap NEGOTIATE, SHORTLIST, or QUICK SIGN below.";
                 }
             }
             GUI.EndScrollView();
         }
 
         private bool DrawTransferCard(Rect rect, WorldPlayer player, Color32 kit, string line1, string line2,
-            bool armed, bool blocked, bool selected)
+            bool armed, bool blocked, bool selected, string ovrDisplay = null)
         {
             var previous = GUI.color;
             var alpha = blocked ? DisabledRowAlpha : 1f;
@@ -2116,8 +2235,8 @@ namespace FC2026.Core
 
             var pad = Mathf.Clamp(rect.width * 0.07f, 8f, 14f);
             var ovrHeight = Mathf.Clamp(rect.height * 0.2f, 20f, 32f);
-            GUI.Label(new Rect(rect.x + pad, rect.y + pad - 2f, rect.width * 0.4f, ovrHeight),
-                player.Overall.ToString(), transferOvrStyle);
+            GUI.Label(new Rect(rect.x + pad, rect.y + pad - 2f, rect.width * 0.48f, ovrHeight),
+                string.IsNullOrEmpty(ovrDisplay) ? player.Overall.ToString() : ovrDisplay, transferOvrStyle);
             GUI.Label(new Rect(rect.x + pad, rect.y + pad + ovrHeight - 4f, rect.width * 0.45f, 16f),
                 PositionLabel(player.Position), cardCaptionStyle);
 
@@ -2287,12 +2406,50 @@ namespace FC2026.Core
             DrawTransferGrid(new Rect(x, top, width, height), scoutCache, null, false);
         }
 
+        private void DrawMarketTransferActions(float x, float width, float y, float height)
+        {
+            if (string.IsNullOrEmpty(selectedTransferPlayerId) ||
+                CareerTransferSystem.ClubOf(save, selectedTransferPlayerId) == save.managedClubId)
+            {
+                GUI.Label(new Rect(x, y, width, height),
+                    "Select a player card to negotiate contract terms, shortlist, or quick-sign.", smallStyle);
+                return;
+            }
+
+            var targetPlayer = WorldDatabase.GetPlayer(selectedTransferPlayerId);
+            var gap = 6f;
+            var buttonWidth = (width - gap * 2f) / 3f;
+            if (GUI.Button(new Rect(x, y, buttonWidth, height), "NEGOTIATE DEAL", primaryButtonStyle))
+                OpenNegotiationForPlayer(selectedTransferPlayerId, false);
+
+            var isShort = ScoutingNetworkSystem.IsShortlisted(save, selectedTransferPlayerId);
+            if (GUI.Button(new Rect(x + buttonWidth + gap, y, buttonWidth, height),
+                isShort ? "SHORTLISTED" : "SHORTLIST", isShort ? accentButtonStyle : buttonStyle))
+            {
+                ScoutingNetworkSystem.ToggleShortlist(save, selectedTransferPlayerId, out var added);
+                CareerSaveSystem.Save(save);
+                notice = added
+                    ? $"{targetPlayer?.Name ?? "Player"} added to shortlist."
+                    : $"{targetPlayer?.Name ?? "Player"} removed from shortlist.";
+            }
+
+            var armed = pendingTransferPlayerId == selectedTransferPlayerId && pendingTransferAction == "SIGN";
+            if (GUI.Button(new Rect(x + (buttonWidth + gap) * 2f, y, buttonWidth, height),
+                armed ? "CONFIRM QUICK SIGN" : "QUICK SIGN", armed ? accentButtonStyle : buttonStyle))
+            {
+                if (armed)
+                    ExecuteTransfer("SIGN", selectedTransferPlayerId);
+                else
+                    ArmTransfer("SIGN", selectedTransferPlayerId, $"Tap again to quick-sign {targetPlayer?.Name ?? "player"}.");
+            }
+        }
+
         private void DrawSquadTransferActions(float x, float width, float y, float height, WorldPlayer[] squad)
         {
             var player = FindSquadPlayer(squad, selectedTransferPlayerId);
             if (player == null)
             {
-                GUI.Label(new Rect(x, y, width, height), "Select a player to manage his contract.", smallStyle);
+                GUI.Label(new Rect(x, y, width, height), "Select a player to manage or negotiate his contract.", smallStyle);
                 return;
             }
 
@@ -2301,8 +2458,8 @@ namespace FC2026.Core
             var sellArmed = pendingTransferPlayerId == player.Id && pendingTransferAction == "SELL";
             var releaseArmed = pendingTransferPlayerId == player.Id && pendingTransferAction == "RELEASE";
 
-            if (GUI.Button(new Rect(x, y, buttonWidth, height), "RENEW", buttonStyle))
-                ExecuteTransfer("RENEW", player.Id);
+            if (GUI.Button(new Rect(x, y, buttonWidth, height), "NEGOTIATE RENEWAL", primaryButtonStyle))
+                OpenNegotiationForPlayer(player.Id, false);
             if (GUI.Button(new Rect(x + buttonWidth + gap, y, buttonWidth, height),
                 sellArmed ? "CONFIRM SELL" : "SELL", sellArmed ? dangerButtonStyle : buttonStyle))
             {
@@ -2562,6 +2719,7 @@ namespace FC2026.Core
             showSquadManagement = false;
             showTransfers = false;
             confirmNewCareer = false;
+            CloseManagementOverlays();
             marketCache = null;
             pendingTransferPlayerId = string.Empty;
             pendingTransferAction = string.Empty;

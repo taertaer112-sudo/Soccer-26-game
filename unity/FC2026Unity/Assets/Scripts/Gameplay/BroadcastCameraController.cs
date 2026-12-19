@@ -1,14 +1,24 @@
+using FC2026.Core;
 using UnityEngine;
 
 namespace FC2026.Gameplay
 {
+    public enum MatchCameraMode
+    {
+        Broadcast = 0,
+        Tactical = 1,
+        Touchline = 2
+    }
+
     /// <summary>
-    /// Broadcast-style match camera that anticipates play, frames the selected player
-    /// and ball together, and widens slightly for fast or developing attacks.
+    /// Multi-mode match camera (Broadcast / Tactical / Touchline) with smooth transitions,
+    /// predictive ball/player framing, and goal celebration focus.
     /// </summary>
     [RequireComponent(typeof(Camera))]
     public sealed class BroadcastCameraController : MonoBehaviour
     {
+        private const string CameraModePrefKey = "fml.camera.mode";
+
         [SerializeField] private Vector3 broadcastOffset = new Vector3(0f, 22.5f, -30f);
         [SerializeField] private float positionSmooth = 4.5f;
         [SerializeField] private float rotationSmooth = 7f;
@@ -24,6 +34,16 @@ namespace FC2026.Gameplay
         private Vector3 previousBallPosition;
         private Vector3 smoothedBallVelocity;
         private float cinematicUntil;
+        private MatchCameraMode currentMode = MatchCameraMode.Broadcast;
+
+        public MatchCameraMode CurrentMode => currentMode;
+
+        public string CurrentModeLabel => currentMode switch
+        {
+            MatchCameraMode.Tactical => "TACTICAL",
+            MatchCameraMode.Touchline => "TOUCHLINE",
+            _ => "BROADCAST"
+        };
 
         public void Configure(Transform ballTarget, Transform playerTarget)
         {
@@ -36,6 +56,29 @@ namespace FC2026.Gameplay
         public void SetControlledPlayer(Transform playerTarget)
         {
             controlledPlayer = playerTarget;
+        }
+
+        public void SetCameraMode(MatchCameraMode mode, bool persist = true)
+        {
+            currentMode = mode;
+            if (persist)
+            {
+                PlayerPrefs.SetInt(CameraModePrefKey, (int)mode);
+                PlayerPrefs.Save();
+            }
+        }
+
+        public MatchCameraMode CycleCameraMode()
+        {
+            var next = (MatchCameraMode)(((int)currentMode + 1) % 3);
+            SetCameraMode(next, true);
+            return next;
+        }
+
+        public void RefreshQualitySettings()
+        {
+            if (broadcastCamera != null)
+                MatchGraphicsQuality.ConfigureMatchCamera(broadcastCamera);
         }
 
         public void FocusCelebration(Transform scorer, float seconds = 2.4f)
@@ -52,7 +95,9 @@ namespace FC2026.Gameplay
             broadcastCamera = GetComponent<Camera>();
             broadcastCamera.fieldOfView = 49f;
             broadcastCamera.nearClipPlane = 0.15f;
-            broadcastCamera.farClipPlane = 350f;
+            broadcastCamera.farClipPlane = 380f;
+            currentMode = (MatchCameraMode)Mathf.Clamp(PlayerPrefs.GetInt(CameraModePrefKey, 0), 0, 2);
+            MatchGraphicsQuality.ConfigureMatchCamera(broadcastCamera);
         }
 
         private void LateUpdate()
@@ -84,7 +129,6 @@ namespace FC2026.Gameplay
             if (controlledPlayer != null)
                 focus = Vector3.Lerp(ball.position, controlledPlayer.position, 0.24f);
 
-            // Give the camera a small look-ahead so a fast pass or clearance stays in frame.
             var lead = Vector3.ClampMagnitude(smoothedBallVelocity * ballLeadTime, maximumLeadDistance);
             lead.y = Mathf.Clamp(lead.y, -1.5f, 2.5f);
             focus += lead;
@@ -96,27 +140,71 @@ namespace FC2026.Gameplay
             var dynamicHeight = Mathf.Clamp((playerBallSeparation - 12f) * 0.08f, 0f, 3f) +
                                 Mathf.Clamp(ballSpeed * 0.08f, 0f, 2f);
 
-            // Keep the broadcast angle on the touchline while allowing play to travel
-            // through the full length of the regulation pitch.
+            GetModeParameters(out var offset, out var xTrack, out var zTrack, out var minFov, out var maxFov, out var posLerp, out var rotLerp);
+
             var desired = new Vector3(
-                Mathf.Clamp(focus.x * 0.55f, -22f, 22f),
-                broadcastOffset.y + dynamicHeight,
-                Mathf.Clamp(focus.z * 0.46f + broadcastOffset.z, -58f, 30f));
+                Mathf.Clamp(focus.x * xTrack, -26f, 26f),
+                offset.y + dynamicHeight,
+                Mathf.Clamp(focus.z * zTrack + offset.z, -64f, 38f));
 
             transform.position = Vector3.Lerp(
-                transform.position, desired, 1f - Mathf.Exp(-positionSmooth * deltaTime));
+                transform.position, desired, 1f - Mathf.Exp(-posLerp * deltaTime));
 
-            var lookPoint = new Vector3(focus.x * 0.6f, 0.9f, focus.z * 0.9f + 7f);
+            var lookPoint = new Vector3(
+                focus.x * 0.62f,
+                currentMode == MatchCameraMode.Touchline ? 1.1f : 0.9f,
+                focus.z * 0.92f + (currentMode == MatchCameraMode.Tactical ? 4f : 7f));
             var desiredRotation = Quaternion.LookRotation(lookPoint - transform.position, Vector3.up);
             transform.rotation = Quaternion.Slerp(
-                transform.rotation, desiredRotation, 1f - Mathf.Exp(-rotationSmooth * deltaTime));
+                transform.rotation, desiredRotation, 1f - Mathf.Exp(-rotLerp * deltaTime));
 
-            var distanceZoom = Mathf.Lerp(minFieldOfView, maxFieldOfView,
+            var distanceZoom = Mathf.Lerp(minFov, maxFov,
                 Mathf.InverseLerp(2f, 30f, playerBallSeparation));
             var paceZoom = Mathf.Clamp(ballSpeed * 0.12f, 0f, 3f);
-            var targetFov = Mathf.Clamp(distanceZoom + paceZoom, minFieldOfView, maxFieldOfView);
+            var targetFov = Mathf.Clamp(distanceZoom + paceZoom, minFov, maxFov);
             broadcastCamera.fieldOfView = Mathf.Lerp(
-                broadcastCamera.fieldOfView, targetFov, 1f - Mathf.Exp(-3f * deltaTime));
+                broadcastCamera.fieldOfView, targetFov, 1f - Mathf.Exp(-3.5f * deltaTime));
+        }
+
+        private void GetModeParameters(
+            out Vector3 offset,
+            out float xTrack,
+            out float zTrack,
+            out float minFov,
+            out float maxFov,
+            out float posSmooth,
+            out float rotSmooth)
+        {
+            switch (currentMode)
+            {
+                case MatchCameraMode.Tactical:
+                    offset = new Vector3(0f, 34f, -24f);
+                    xTrack = 0.40f;
+                    zTrack = 0.56f;
+                    minFov = 46f;
+                    maxFov = 58f;
+                    posSmooth = positionSmooth * 0.9f;
+                    rotSmooth = rotationSmooth * 0.95f;
+                    break;
+                case MatchCameraMode.Touchline:
+                    offset = new Vector3(0f, 11.2f, -20.5f);
+                    xTrack = 0.78f;
+                    zTrack = 0.72f;
+                    minFov = 36f;
+                    maxFov = 47f;
+                    posSmooth = positionSmooth * 1.15f;
+                    rotSmooth = rotationSmooth * 1.1f;
+                    break;
+                default:
+                    offset = broadcastOffset;
+                    xTrack = 0.55f;
+                    zTrack = 0.46f;
+                    minFov = minFieldOfView;
+                    maxFov = maxFieldOfView;
+                    posSmooth = positionSmooth;
+                    rotSmooth = rotationSmooth;
+                    break;
+            }
         }
 
         private void UpdateCelebrationCamera()

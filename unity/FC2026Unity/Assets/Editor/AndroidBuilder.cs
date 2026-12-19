@@ -9,13 +9,13 @@ using UnityEngine;
 namespace FC2026.EditorTools
 {
     /// <summary>
-    /// Single source of truth for Soccer 27 Android settings and builds.
+    /// Single source of truth for Football Manager Life Android settings and builds.
     /// Settings are re-applied on every clone and before every build so local
     /// machines and CI produce the same package.
     /// </summary>
     public static class AndroidBuilder
     {
-        private const string PackageId = "com.wilberforcedev.fc2026";
+        private const string PackageId = "com.footballmanagerlife.game";
         private const string ScenePath = "Assets/Scenes/Bootstrap.unity";
         private const string BuildDirectory = "Builds/Android";
         private const string DefaultVersionName = "1.0.0";
@@ -24,7 +24,19 @@ namespace FC2026.EditorTools
         private const int TargetApiLevel = 35;
         private const string SettingsStampKey = "FC2026.AndroidBuilder.SettingsStamp";
         // Bump when production settings change so existing clones re-apply them.
-        private const int SettingsRevision = 1;
+        private const int SettingsRevision = 4;
+
+        private static readonly string[] RequiredAlwaysIncludedShaders =
+        {
+            "Universal Render Pipeline/Lit",
+            "Universal Render Pipeline/Simple Lit",
+            "Universal Render Pipeline/Unlit",
+            "Universal Render Pipeline/Particles/Unlit",
+            "Skybox/Procedural",
+            "Standard",
+            "Sprites/Default",
+            "Unlit/Color"
+        };
 
         private static string ProjectRoot
         {
@@ -57,34 +69,34 @@ namespace FC2026.EditorTools
 
             ApplyProductionSettings(false);
             EditorPrefs.SetString(SettingsStampKey, stamp);
-            Debug.Log("Soccer 27: production Android settings applied. Commit ProjectSettings/*.asset after opening the project.");
+            Debug.Log("Football Manager Life: production Android URP settings applied. Commit ProjectSettings/*.asset after opening the project.");
         }
 
-        [MenuItem("Soccer 27/Configure Android Project", false, 1)]
+        [MenuItem("Football Manager Life/Configure Android Project", false, 1)]
         public static void ConfigureAndroid()
         {
             ApplyProductionSettings(true);
         }
 
-        [MenuItem("Soccer 27/Build Android Debug APK", false, 20)]
+        [MenuItem("Football Manager Life/Build Android Debug APK", false, 20)]
         public static void BuildAndroid()
         {
             BuildAndroidPackage(false, true, false);
         }
 
-        [MenuItem("Soccer 27/Build Android Release APK", false, 21)]
+        [MenuItem("Football Manager Life/Build Android Release APK", false, 21)]
         public static void BuildAndroidReleaseApk()
         {
             BuildAndroidPackage(false, false, true);
         }
 
-        [MenuItem("Soccer 27/Build Android Release AAB", false, 22)]
+        [MenuItem("Football Manager Life/Build Android Release AAB", false, 22)]
         public static void BuildAndroidReleaseAab()
         {
             BuildAndroidPackage(true, false, true);
         }
 
-        [MenuItem("Soccer 27/Validate Android Release Setup", false, 40)]
+        [MenuItem("Football Manager Life/Validate Android Release Setup", false, 40)]
         public static void ValidateAndroidReleaseSetup()
         {
             ApplyProductionSettings(true);
@@ -97,7 +109,7 @@ namespace FC2026.EditorTools
                 if (problems.Count > 0)
                     throw new InvalidOperationException("Release setup is incomplete:\n- " + string.Join("\n- ", problems));
 
-                Debug.Log($"Soccer 27: release setup OK - {PackageId} {CurrentVersionName} ({CurrentVersionCode}), API {MinimumApiLevel}-{TargetApiLevel}, ARM64/IL2CPP.");
+                Debug.Log($"Football Manager Life: release setup OK - {PackageId} {CurrentVersionName} ({CurrentVersionCode}), API {MinimumApiLevel}-{TargetApiLevel}, ARM64/IL2CPP.");
             }
             finally
             {
@@ -110,8 +122,8 @@ namespace FC2026.EditorTools
         {
             var currentVersion = PlayerSettings.bundleVersion;
 
-            PlayerSettings.companyName = "Wilberforcedev";
-            PlayerSettings.productName = "Soccer 27";
+            PlayerSettings.companyName = "Football Manager Life";
+            PlayerSettings.productName = "Football Manager Life";
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, PackageId);
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
             PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.Android, ManagedStrippingLevel.Medium);
@@ -126,7 +138,7 @@ namespace FC2026.EditorTools
             {
                 var normalizedVersion = NormalizeVersionName(requestedVersion);
                 if (normalizedVersion != requestedVersion.Trim().TrimStart('v', 'V'))
-                    Debug.LogWarning($"Soccer 27: '{requestedVersion}' is not a valid version name; using {normalizedVersion}.");
+                    Debug.LogWarning($"Football Manager Life: '{requestedVersion}' is not a valid version name; using {normalizedVersion}.");
                 PlayerSettings.bundleVersion = normalizedVersion;
             }
             else if (string.IsNullOrWhiteSpace(currentVersion) || currentVersion == "0.1")
@@ -143,19 +155,23 @@ namespace FC2026.EditorTools
             PlayerSettings.allowedAutorotateToLandscapeLeft = true;
             PlayerSettings.allowedAutorotateToLandscapeRight = true;
             PlayerSettings.runInBackground = false;
+            PlayerSettings.colorSpace = ColorSpace.Linear;
+            EditorUserBuildSettings.androidBuildSubtarget = MobileTextureSubtarget.ASTC;
 
+            EnsureAlwaysIncludedShaders();
+            UrpProjectConfigurator.ConfigureUrpForAndroid(false);
             ApplyMobileQualitySettings();
             SaveProjectSettings();
 
             if (verbose)
-                Debug.Log($"Soccer 27: Android configured for {PackageId} {CurrentVersionName} ({CurrentVersionCode}), API {MinimumApiLevel}-{TargetApiLevel}, ARM64/IL2CPP. Release signing is applied from environment variables at build time.");
+                Debug.Log($"Football Manager Life: Android URP configured for {PackageId} {CurrentVersionName} ({CurrentVersionCode}), API {MinimumApiLevel}-{TargetApiLevel}, ARM64/IL2CPP, ASTC.");
         }
 
         private static void SaveProjectSettings()
         {
             AssetDatabase.SaveAssets();
             if (!Application.isBatchMode && !EditorApplication.ExecuteMenuItem("File/Save Project"))
-                Debug.LogWarning("Soccer 27: could not persist ProjectSettings automatically. Run File > Save Project once, then commit ProjectSettings/*.asset.");
+                Debug.LogWarning("Football Manager Life: could not persist ProjectSettings automatically. Run File > Save Project once, then commit ProjectSettings/*.asset.");
         }
 
         private static void ApplyMobileQualitySettings()
@@ -168,20 +184,83 @@ namespace FC2026.EditorTools
             for (var i = 0; i < levels; i++)
             {
                 QualitySettings.SetQualityLevel(i, false);
-                QualitySettings.pixelLightCount = 2;
-                QualitySettings.shadows = ShadowQuality.HardOnly;
-                QualitySettings.shadowResolution = ShadowResolution.Medium;
-                QualitySettings.shadowCascades = 2;
-                QualitySettings.shadowDistance = 45f;
-                QualitySettings.antiAliasing = 2;
+                var qName = QualitySettings.names[i];
+                var isLow = i == 0 || qName.Contains("Low") || qName.Contains("Performant");
+                QualitySettings.pixelLightCount = isLow ? 2 : 4;
+                QualitySettings.shadows = isLow ? ShadowQuality.HardOnly : ShadowQuality.All;
+                QualitySettings.shadowResolution = isLow ? ShadowResolution.Low : ShadowResolution.Medium;
+                QualitySettings.shadowCascades = isLow ? 1 : 2;
+                QualitySettings.shadowDistance = isLow ? 54f : 78f;
+                QualitySettings.antiAliasing = isLow ? 0 : 2;
                 QualitySettings.vSyncCount = 0;
-                QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
-                QualitySettings.lodBias = 1.1f;
+                QualitySettings.anisotropicFiltering = isLow ? AnisotropicFiltering.Disable : AnisotropicFiltering.Enable;
+                QualitySettings.lodBias = isLow ? 0.85f : 1.15f;
                 QualitySettings.softParticles = false;
                 QualitySettings.realtimeReflectionProbes = false;
             }
 
             QualitySettings.SetQualityLevel(original, false);
+        }
+
+        private static void EnsureAlwaysIncludedShaders()
+        {
+            var graphicsAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
+            if (graphicsAssets == null || graphicsAssets.Length == 0 || graphicsAssets[0] == null)
+                return;
+
+            var serialized = new SerializedObject(graphicsAssets[0]);
+            var arrayProp = serialized.FindProperty("m_AlwaysIncludedShaders");
+            if (arrayProp == null || !arrayProp.isArray)
+                return;
+
+            var existing = new HashSet<Shader>();
+            for (var i = 0; i < arrayProp.arraySize; i++)
+            {
+                var element = arrayProp.GetArrayElementAtIndex(i);
+                if (element.objectReferenceValue is Shader shader)
+                    existing.Add(shader);
+            }
+
+            var changed = false;
+            foreach (var shaderName in RequiredAlwaysIncludedShaders)
+            {
+                var shader = Shader.Find(shaderName);
+                if (shader == null || existing.Contains(shader))
+                    continue;
+
+                var index = arrayProp.arraySize;
+                arrayProp.InsertArrayElementAtIndex(index);
+                arrayProp.GetArrayElementAtIndex(index).objectReferenceValue = shader;
+                existing.Add(shader);
+                changed = true;
+            }
+
+            if (changed)
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static bool HasAlwaysIncludedShader(string shaderName)
+        {
+            var target = Shader.Find(shaderName);
+            if (target == null)
+                return false;
+
+            var graphicsAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
+            if (graphicsAssets == null || graphicsAssets.Length == 0 || graphicsAssets[0] == null)
+                return false;
+
+            var serialized = new SerializedObject(graphicsAssets[0]);
+            var arrayProp = serialized.FindProperty("m_AlwaysIncludedShaders");
+            if (arrayProp == null || !arrayProp.isArray)
+                return false;
+
+            for (var i = 0; i < arrayProp.arraySize; i++)
+            {
+                if (arrayProp.GetArrayElementAtIndex(i).objectReferenceValue == target)
+                    return true;
+            }
+
+            return false;
         }
 
         private static bool TryApplySigning(bool required)
@@ -203,7 +282,7 @@ namespace FC2026.EditorTools
                 {
                     if (required)
                         throw new InvalidOperationException("FC2026_KEYSTORE_BASE64 could not be decoded: " + exception.Message, exception);
-                    Debug.LogWarning("Soccer 27: could not decode FC2026_KEYSTORE_BASE64: " + exception.Message);
+                    Debug.LogWarning("Football Manager Life: could not decode FC2026_KEYSTORE_BASE64: " + exception.Message);
                     return false;
                 }
             }
@@ -227,7 +306,7 @@ namespace FC2026.EditorTools
             {
                 if (required)
                     throw new FileNotFoundException("Android release keystore was not found.", keystorePath);
-                Debug.LogWarning("Soccer 27: Android release keystore was not found at " + keystorePath);
+                Debug.LogWarning("Football Manager Life: Android release keystore was not found at " + keystorePath);
                 return false;
             }
 
@@ -278,7 +357,7 @@ namespace FC2026.EditorTools
                         throw new InvalidOperationException("Release setup is incomplete:\n- " + string.Join("\n- ", problems));
 
                     if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FC2026_VERSION_CODE")))
-                        Debug.LogWarning("Soccer 27: FC2026_VERSION_CODE is not set. Confirm the Play Console version code before uploading.");
+                        Debug.LogWarning("Football Manager Life: FC2026_VERSION_CODE is not set. Confirm the Play Console version code before uploading.");
                 }
 
                 if (!File.Exists(Path.Combine(ProjectRoot, ScenePath)))
@@ -312,7 +391,7 @@ namespace FC2026.EditorTools
                 if (report.summary.result != BuildResult.Succeeded)
                     throw new Exception($"Android build failed: {report.summary.result} ({report.summary.totalErrors} errors)");
 
-                Debug.Log($"Soccer 27: {(appBundle ? "AAB" : "APK")} built at {outputPath} ({report.summary.totalSize / 1024f / 1024f:F1} MB)");
+                Debug.Log($"Football Manager Life: {(appBundle ? "AAB" : "APK")} built at {outputPath} ({report.summary.totalSize / 1024f / 1024f:F1} MB)");
             }
             finally
             {
@@ -344,6 +423,12 @@ namespace FC2026.EditorTools
                 problems.Add("A custom release keystore must be configured.");
             if (PlayerSettings.Android.bundleVersionCode < 1)
                 problems.Add("Bundle version code must be at least 1.");
+            if (!HasAlwaysIncludedShader("Universal Render Pipeline/Lit"))
+                problems.Add("Shader 'Universal Render Pipeline/Lit' must be listed in GraphicsSettings Always Included Shaders.");
+            if (!HasAlwaysIncludedShader("Standard"))
+                problems.Add("Shader 'Standard' must be listed in GraphicsSettings Always Included Shaders.");
+            if (!HasAlwaysIncludedShader("Skybox/Procedural"))
+                problems.Add("Shader 'Skybox/Procedural' must be listed in GraphicsSettings Always Included Shaders.");
             return problems;
         }
 

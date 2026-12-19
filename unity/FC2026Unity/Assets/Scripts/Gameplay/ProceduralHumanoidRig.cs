@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using FC2026.Core;
 using UnityEngine;
 
 namespace FC2026.Gameplay
@@ -9,29 +10,38 @@ namespace FC2026.Gameplay
 
         private static Texture2D skinGrainTexture;
         private static Texture2D kitWeaveTexture;
+        private static readonly Dictionary<int, Texture2D> NumberTextureCache = new();
         private int faceVariantIndex;
         private bool useOwnerFace;
+        private MeshRenderer selectionRingRenderer;
 
         public Transform VisualRoot { get; private set; }
         public Transform Hips { get; private set; }
         public Transform Spine { get; private set; }
         public Transform Chest { get; private set; }
+        public Transform Neck { get; private set; }
         public Transform Head { get; private set; }
         public Transform LeftUpperArm { get; private set; }
         public Transform LeftLowerArm { get; private set; }
+        public Transform LeftHand { get; private set; }
         public Transform RightUpperArm { get; private set; }
         public Transform RightLowerArm { get; private set; }
+        public Transform RightHand { get; private set; }
         public Transform LeftUpperLeg { get; private set; }
         public Transform LeftLowerLeg { get; private set; }
+        public Transform LeftFoot { get; private set; }
         public Transform RightUpperLeg { get; private set; }
         public Transform RightLowerLeg { get; private set; }
-        public Transform LeftFoot { get; private set; }
         public Transform RightFoot { get; private set; }
+
+        public SkinnedMeshRenderer CharacterRenderer { get; private set; }
+        public Animator HumanoidAnimator { get; private set; }
+        public Avatar HumanoidAvatar { get; private set; }
 
         public float HeightScale { get; private set; } = 1f;
         public float WidthScale { get; private set; } = 1f;
         public bool IsGoalkeeper { get; private set; }
-        public bool IsReady => VisualRoot != null;
+        public bool IsReady => VisualRoot != null && CharacterRenderer != null;
 
         public void Build(
             Material shirt,
@@ -46,7 +56,8 @@ namespace FC2026.Gameplay
             bool ownerLikeness = false,
             int skinTone = -1,
             int hairColor = -1,
-            int faceVariant = -1)
+            int faceVariant = -1,
+            int shirtNumber = -1)
         {
             HeightScale = Mathf.Clamp(heightScale, 0.88f, 1.18f);
             WidthScale = Mathf.Clamp(widthScale, 0.82f, 1.18f);
@@ -56,89 +67,176 @@ namespace FC2026.Gameplay
                 : (GetInstanceID() & int.MaxValue) % 3;
             useOwnerFace = ownerLikeness;
 
-            // These source materials are created per player; team kit materials remain shared.
             TrackRuntimeAsset(skin);
             TrackRuntimeAsset(hair);
             TrackRuntimeAsset(boots);
 
-            var detailedShirt = CreateTexturedMaterial(shirt, GetKitWeaveTexture());
-            var detailedShorts = CreateTexturedMaterial(shorts, GetKitWeaveTexture());
-            var detailedSkin = CreateTexturedMaterial(skin, GetSkinGrainTexture());
-            var detailedSocks = CreateTexturedMaterial(socks, GetKitWeaveTexture());
-            var detailedHair = CreateTexturedMaterial(hair, GetSkinGrainTexture());
-            if (hairColor >= 0)
-                detailedHair.color = HairColorFor(hairColor);
-            detailedSkin.color = useOwnerFace
-                ? new Color(0.64f, 0.42f, 0.30f)
-                : SkinColorFor(skinTone >= 0 ? skinTone : faceVariantIndex);
+            var detailedShirt = CreateTexturedMaterial(shirt, GetKitWeaveTexture(), 0.28f);
+            var detailedShorts = CreateTexturedMaterial(shorts, GetKitWeaveTexture(), 0.24f);
+            var detailedSkin = CreateTexturedMaterial(skin, GetSkinGrainTexture(), 0.30f);
+            var detailedSocks = CreateTexturedMaterial(socks, GetKitWeaveTexture(), 0.22f);
+            var detailedHair = CreateTexturedMaterial(hair, GetSkinGrainTexture(), 0.42f);
+            var detailedBoots = CreateTexturedMaterial(boots, GetKitWeaveTexture(), 0.56f);
+            var trimColor = goalkeeper
+                ? new Color(0.95f, 0.96f, 0.98f)
+                : detailedShorts != null && detailedShorts.HasProperty("_BaseColor")
+                    ? detailedShorts.GetColor("_BaseColor")
+                    : new Color(0.94f, 0.95f, 0.98f);
+            var trimMaterial = TrackRuntimeAsset(RuntimeMaterialUtility.CreateLitMaterial(trimColor, 0.38f));
 
-            VisualRoot = CreateBone("Visual Rig", transform, Vector3.zero);
-            Hips = CreateBone("Hips", VisualRoot, new Vector3(0f, 0.91f * HeightScale, 0f));
-            Spine = CreateBone("Spine", Hips, new Vector3(0f, 0.27f * HeightScale, 0f));
-            Chest = CreateBone("Chest", Spine, new Vector3(0f, 0.28f * HeightScale, 0f));
-            var neck = CreateBone("Neck", Chest, new Vector3(0f, 0.17f * HeightScale, 0f));
-            Head = CreateBone("Head", neck, new Vector3(0f, 0.14f * HeightScale, 0f));
-
-            LeftUpperArm = CreateBone("Left Upper Arm", Chest, new Vector3(-0.30f * WidthScale, 0.12f * HeightScale, 0f));
-            LeftLowerArm = CreateBone("Left Lower Arm", LeftUpperArm, new Vector3(0f, -0.29f * HeightScale, 0f));
-            RightUpperArm = CreateBone("Right Upper Arm", Chest, new Vector3(0.30f * WidthScale, 0.12f * HeightScale, 0f));
-            RightLowerArm = CreateBone("Right Lower Arm", RightUpperArm, new Vector3(0f, -0.29f * HeightScale, 0f));
-
-            LeftUpperLeg = CreateBone("Left Upper Leg", Hips, new Vector3(-0.13f * WidthScale, -0.09f * HeightScale, 0f));
-            LeftLowerLeg = CreateBone("Left Lower Leg", LeftUpperLeg, new Vector3(0f, -0.40f * HeightScale, 0f));
-            LeftFoot = CreateBone("Left Foot", LeftLowerLeg, new Vector3(0f, -0.35f * HeightScale, 0.08f));
-            RightUpperLeg = CreateBone("Right Upper Leg", Hips, new Vector3(0.13f * WidthScale, -0.09f * HeightScale, 0f));
-            RightLowerLeg = CreateBone("Right Lower Leg", RightUpperLeg, new Vector3(0f, -0.40f * HeightScale, 0f));
-            RightFoot = CreateBone("Right Foot", RightLowerLeg, new Vector3(0f, -0.35f * HeightScale, 0.08f));
-
-            // Smooth tapered trunk and rounded deltoids give the kit a shoulder-to-waist shape.
-            CreatePart("Pelvis / Shorts", PrimitiveType.Sphere, Hips, new Vector3(0f, -0.035f * HeightScale, 0f), new Vector3(0.48f * WidthScale, 0.31f * HeightScale, 0.37f * WidthScale), detailedShorts);
-            CreateTaperedTorso("Athletic Torso", Spine, detailedShirt);
-            CreatePart("Left Shoulder", PrimitiveType.Sphere, Chest, new Vector3(-0.275f * WidthScale, 0.09f * HeightScale, 0f), new Vector3(0.28f * WidthScale, 0.29f * HeightScale, 0.31f * WidthScale), detailedShirt);
-            CreatePart("Right Shoulder", PrimitiveType.Sphere, Chest, new Vector3(0.275f * WidthScale, 0.09f * HeightScale, 0f), new Vector3(0.28f * WidthScale, 0.29f * HeightScale, 0.31f * WidthScale), detailedShirt);
-
-            CreatePart("Neck", PrimitiveType.Capsule, Chest, new Vector3(0f, 0.14f * HeightScale, 0f), new Vector3(0.105f * WidthScale, 0.14f * HeightScale, 0.105f * WidthScale), detailedSkin);
-            CreatePart("Head Mesh", PrimitiveType.Sphere, Head, Vector3.zero, new Vector3(0.30f, 0.34f, 0.29f), detailedSkin);
-            CreatePart("Left Ear", PrimitiveType.Sphere, Head, new Vector3(-0.145f, 0.005f, 0f), new Vector3(0.075f, 0.105f, 0.075f), detailedSkin);
-            CreatePart("Right Ear", PrimitiveType.Sphere, Head, new Vector3(0.145f, 0.005f, 0f), new Vector3(0.075f, 0.105f, 0.075f), detailedSkin);
-            CreatePart("Left Ear Fold", PrimitiveType.Sphere, Head, new Vector3(-0.15f, 0.01f, 0.058f), new Vector3(0.035f, 0.063f, 0.018f), detailedSkin);
-            CreatePart("Right Ear Fold", PrimitiveType.Sphere, Head, new Vector3(0.15f, 0.01f, 0.058f), new Vector3(0.035f, 0.063f, 0.018f), detailedSkin);
-            CreatePart("Hair", PrimitiveType.Sphere, Head, new Vector3(0f, 0.12f, -0.065f), new Vector3(0.31f, 0.14f, 0.30f), detailedHair);
-            CreateTexturedFace();
-
-            CreateLimb(LeftUpperArm, "Left Sleeve", 0.28f, 0.125f, detailedShirt);
-            CreateLimb(LeftLowerArm, "Left Forearm", 0.28f, 0.092f, detailedSkin);
-            CreateLimb(RightUpperArm, "Right Sleeve", 0.28f, 0.125f, detailedShirt);
-            CreateLimb(RightLowerArm, "Right Forearm", 0.28f, 0.092f, detailedSkin);
-            CreatePart("Left Elbow", PrimitiveType.Sphere, LeftLowerArm, new Vector3(0f, 0.12f * HeightScale, 0f), new Vector3(0.19f, 0.17f, 0.19f), detailedSkin);
-            CreatePart("Right Elbow", PrimitiveType.Sphere, RightLowerArm, new Vector3(0f, 0.12f * HeightScale, 0f), new Vector3(0.19f, 0.17f, 0.19f), detailedSkin);
-
-            CreateLimb(LeftUpperLeg, "Left Thigh", 0.37f, 0.14f * WidthScale, detailedSkin);
-            CreateLimb(LeftUpperLeg, "Left Shorts Leg", 0.22f, 0.15f * WidthScale, detailedShorts);
-            CreateLimb(LeftLowerLeg, "Left Sock", 0.35f, 0.115f * WidthScale, detailedSocks);
-            CreateLimb(RightUpperLeg, "Right Thigh", 0.37f, 0.14f * WidthScale, detailedSkin);
-            CreateLimb(RightUpperLeg, "Right Shorts Leg", 0.22f, 0.15f * WidthScale, detailedShorts);
-            CreateLimb(RightLowerLeg, "Right Sock", 0.35f, 0.115f * WidthScale, detailedSocks);
-
-            CreatePart("Left Boot", PrimitiveType.Capsule, LeftFoot, new Vector3(0f, -0.015f, 0.12f), new Vector3(0.09f, 0.075f, 0.17f), boots);
-            CreatePart("Right Boot", PrimitiveType.Capsule, RightFoot, new Vector3(0f, -0.015f, 0.12f), new Vector3(0.09f, 0.075f, 0.17f), boots);
-
-            var leftHand = CreatePart("Left Hand", PrimitiveType.Sphere, LeftLowerArm, new Vector3(0f, -0.28f * HeightScale, 0.015f), new Vector3(0.105f, 0.14f, 0.08f), detailedSkin);
-            var rightHand = CreatePart("Right Hand", PrimitiveType.Sphere, RightLowerArm, new Vector3(0f, -0.28f * HeightScale, 0.015f), new Vector3(0.105f, 0.14f, 0.08f), detailedSkin);
-
-            if (goalkeeper)
+            if (detailedHair != null && hairColor >= 0)
+                RuntimeMaterialUtility.ApplyColor(detailedHair, HairColorFor(hairColor));
+            if (detailedSkin != null)
             {
-                leftHand.transform.localScale *= 1.35f;
-                rightHand.transform.localScale *= 1.35f;
+                var skinCol = useOwnerFace
+                    ? new Color(0.64f, 0.42f, 0.30f)
+                    : SkinColorFor(skinTone >= 0 ? skinTone : faceVariantIndex);
+                RuntimeMaterialUtility.ApplyColor(detailedSkin, skinCol);
             }
+
+            // Construct 17-bone T-Pose Humanoid skeleton aligned with Unity HumanTrait bone names
+            VisualRoot = CreateBone("Visual Rig", transform, Vector3.zero);
+            Hips = CreateBone("Hips", VisualRoot, new Vector3(0f, 0.94f * HeightScale, 0f));
+            Spine = CreateBone("Spine", Hips, new Vector3(0f, 0.14f * HeightScale, 0f));
+            Chest = CreateBone("Chest", Spine, new Vector3(0f, 0.22f * HeightScale, 0f));
+            Neck = CreateBone("Neck", Chest, new Vector3(0f, 0.22f * HeightScale, 0f));
+            Head = CreateBone("Head", Neck, new Vector3(0f, 0.11f * HeightScale, 0f));
+
+            LeftUpperArm = CreateBone("LeftUpperArm", Chest, new Vector3(-0.20f * WidthScale, 0.17f * HeightScale, 0f));
+            LeftLowerArm = CreateBone("LeftLowerArm", LeftUpperArm, new Vector3(-0.26f * HeightScale, 0f, 0f));
+            LeftHand = CreateBone("LeftHand", LeftLowerArm, new Vector3(-0.25f * HeightScale, 0f, 0f));
+
+            RightUpperArm = CreateBone("RightUpperArm", Chest, new Vector3(0.20f * WidthScale, 0.17f * HeightScale, 0f));
+            RightLowerArm = CreateBone("RightLowerArm", RightUpperArm, new Vector3(0.26f * HeightScale, 0f, 0f));
+            RightHand = CreateBone("RightHand", RightLowerArm, new Vector3(0.25f * HeightScale, 0f, 0f));
+
+            LeftUpperLeg = CreateBone("LeftUpperLeg", Hips, new Vector3(-0.105f * WidthScale, -0.05f * HeightScale, 0f));
+            LeftLowerLeg = CreateBone("LeftLowerLeg", LeftUpperLeg, new Vector3(0f, -0.42f * HeightScale, 0f));
+            LeftFoot = CreateBone("LeftFoot", LeftLowerLeg, new Vector3(0f, -0.40f * HeightScale, 0f));
+
+            RightUpperLeg = CreateBone("RightUpperLeg", Hips, new Vector3(0.105f * WidthScale, -0.05f * HeightScale, 0f));
+            RightLowerLeg = CreateBone("RightLowerLeg", RightUpperLeg, new Vector3(0f, -0.42f * HeightScale, 0f));
+            RightFoot = CreateBone("RightFoot", RightLowerLeg, new Vector3(0f, -0.40f * HeightScale, 0f));
+
+            var bones = new[]
+            {
+                Hips, Spine, Chest, Neck, Head,
+                LeftUpperArm, LeftLowerArm, LeftHand,
+                RightUpperArm, RightLowerArm, RightHand,
+                LeftUpperLeg, LeftLowerLeg, LeftFoot,
+                RightUpperLeg, RightLowerLeg, RightFoot
+            };
+
+            var skinnedMesh = TrackRuntimeAsset(ProceduralHumanoidMeshBuilder.BuildSkinnedHumanoidMesh(
+                VisualRoot,
+                bones,
+                HeightScale,
+                WidthScale,
+                goalkeeper,
+                faceVariantIndex));
+
+            CharacterRenderer = VisualRoot.gameObject.AddComponent<SkinnedMeshRenderer>();
+            CharacterRenderer.sharedMesh = skinnedMesh;
+            CharacterRenderer.bones = bones;
+            CharacterRenderer.rootBone = Hips;
+            CharacterRenderer.updateWhenOffscreen = false;
+            CharacterRenderer.localBounds = new Bounds(
+                new Vector3(0f, 0.95f * HeightScale, 0f),
+                new Vector3(1.35f, 2.15f * HeightScale, 1.35f));
+            CharacterRenderer.sharedMaterials = new[]
+            {
+                detailedShirt,
+                detailedShorts,
+                detailedSkin,
+                detailedSocks,
+                detailedBoots,
+                detailedHair,
+                trimMaterial
+            };
+
+            // Build genuine Unity Humanoid Avatar + Animator
+            BuildHumanoidAnimator(bones);
+
+            // Attach sculpted photographic face overlay & back squad number
+            CreateTexturedFace();
+            if (shirtNumber > 0)
+                CreateBackShirtNumber(shirtNumber);
+
+            CreateSelectionRing();
+        }
+
+        public void SetSelectedIndicator(bool active)
+        {
+            if (selectionRingRenderer != null)
+                selectionRingRenderer.enabled = active;
+        }
+
+        private void BuildHumanoidAnimator(Transform[] bones)
+        {
+            var skeletonBones = new SkeletonBone[bones.Length + 1];
+            skeletonBones[0] = new SkeletonBone
+            {
+                name = VisualRoot.name,
+                position = VisualRoot.localPosition,
+                rotation = VisualRoot.localRotation,
+                scale = VisualRoot.localScale
+            };
+            for (var i = 0; i < bones.Length; i++)
+            {
+                skeletonBones[i + 1] = new SkeletonBone
+                {
+                    name = bones[i].name,
+                    position = bones[i].localPosition,
+                    rotation = bones[i].localRotation,
+                    scale = bones[i].localScale
+                };
+            }
+
+            var humanBones = new HumanBone[bones.Length];
+            for (var i = 0; i < bones.Length; i++)
+            {
+                humanBones[i] = new HumanBone
+                {
+                    humanName = bones[i].name,
+                    boneName = bones[i].name,
+                    limit = new HumanLimit { useDefaultValues = true }
+                };
+            }
+
+            var description = new HumanDescription
+            {
+                human = humanBones,
+                skeleton = skeletonBones,
+                upperArmTwist = 0.5f,
+                lowerArmTwist = 0.5f,
+                upperLegTwist = 0.5f,
+                lowerLegTwist = 0.5f,
+                armStretch = 0.05f,
+                legStretch = 0.05f,
+                feetSpacing = 0f,
+                hasTranslationDoF = false
+            };
+
+            HumanoidAvatar = TrackRuntimeAsset(AvatarBuilder.BuildHumanAvatar(VisualRoot.gameObject, description));
+            if (HumanoidAvatar != null)
+                HumanoidAvatar.name = gameObject.name + "_HumanoidAvatar";
+
+            HumanoidAnimator = VisualRoot.gameObject.AddComponent<Animator>();
+            HumanoidAnimator.avatar = HumanoidAvatar;
+            HumanoidAnimator.applyRootMotion = false;
+            HumanoidAnimator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
         }
 
         private void OnDestroy()
         {
             foreach (var asset in runtimeAssets)
             {
-                if (asset != null)
-                    UnityEngine.Object.Destroy(asset);
+                if (asset == null)
+                    continue;
+                if (Application.isPlaying)
+                    Object.Destroy(asset);
+                else
+                    Object.DestroyImmediate(asset);
             }
 
             runtimeAssets.Clear();
@@ -159,15 +257,15 @@ namespace FC2026.Gameplay
             if (faceTexture == null)
                 return;
 
-            const int rings = 18;
-            const int sides = 40;
-            const float faceRadiusX = 0.235f;
-            const float faceRadiusY = 0.285f;
-            const float faceCenterY = -0.005f;
+            const int rings = 10;
+            const int sides = 24;
+            const float faceRadiusX = 0.088f;
+            const float faceRadiusY = 0.106f;
+            var faceCenterY = 0.105f * HeightScale;
             var vertices = new Vector3[1 + rings * sides];
             var uvs = new Vector2[vertices.Length];
             var triangles = new int[sides * 3 + (rings - 1) * sides * 6];
-            vertices[0] = new Vector3(0f, faceCenterY, 0.294f);
+            vertices[0] = new Vector3(0f, faceCenterY, 0.132f);
             uvs[0] = new Vector2(0.5f, 0.5f);
 
             for (var ring = 1; ring <= rings; ring++)
@@ -177,11 +275,11 @@ namespace FC2026.Gameplay
                 {
                     var angle = side * Mathf.PI * 2f / sides;
                     var x = Mathf.Cos(angle) * faceRadiusX * radius;
-                    var y = faceCenterY + Mathf.Sin(angle) * faceRadiusY * radius;
-                    var ellipsoid = Mathf.Max(0.04f, 1f - x * x / (0.30f * 0.30f) - y * y / (0.34f * 0.34f));
+                    var y = Mathf.Sin(angle) * faceRadiusY * radius;
+                    var ellipsoid = Mathf.Max(0.05f, 1f - x * x / (0.11f * 0.11f) - y * y / (0.132f * 0.132f));
                     var index = 1 + (ring - 1) * sides + side;
-                    vertices[index] = new Vector3(x, y, 0.29f * Mathf.Sqrt(ellipsoid) + 0.003f);
-                    uvs[index] = new Vector2(0.5f + x / (2f * faceRadiusX), 0.5f + (y - faceCenterY) / (2f * faceRadiusY));
+                    vertices[index] = new Vector3(x, faceCenterY + y, 0.122f * Mathf.Sqrt(ellipsoid) + 0.012f);
+                    uvs[index] = new Vector2(0.5f + x / (2f * faceRadiusX), 0.5f + y / (2f * faceRadiusY));
                 }
             }
 
@@ -214,29 +312,168 @@ namespace FC2026.Gameplay
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
 
-            var shader = Shader.Find("Standard");
-            var faceMaterial = TrackRuntimeAsset(new Material(shader) { mainTexture = faceTexture });
-            faceMaterial.SetFloat("_Glossiness", 0.22f);
+            var faceMaterial = TrackRuntimeAsset(RuntimeMaterialUtility.CreateLitMaterial(Color.white, 0.22f, faceTexture));
+            if (faceMaterial == null)
+                return;
             var face = new GameObject("Photographic Face Texture");
             face.transform.SetParent(Head, false);
             face.AddComponent<MeshFilter>().sharedMesh = mesh;
-            face.AddComponent<MeshRenderer>().sharedMaterial = faceMaterial;
+            var renderer = face.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = faceMaterial;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+
+        private void CreateBackShirtNumber(int number)
+        {
+            var clamped = Mathf.Clamp(number, 1, 99);
+            var tex = GetOrCreateNumberTexture(clamped);
+            var mat = TrackRuntimeAsset(RuntimeMaterialUtility.CreateUnlitMaterial(Color.white, tex));
+            if (mat == null)
+                return;
+
+            // Slight curved quad on upper-back of chest
+            var mesh = TrackRuntimeAsset(new Mesh { name = $"ShirtNumber_{clamped}" });
+            var zBack = -0.136f * WidthScale;
+            var halfW = 0.095f * WidthScale;
+            var halfH = 0.105f * HeightScale;
+            var yCenter = 0.02f * HeightScale;
+            mesh.vertices = new[]
+            {
+                new Vector3(halfW, yCenter - halfH, zBack),
+                new Vector3(-halfW, yCenter - halfH, zBack),
+                new Vector3(-halfW, yCenter + halfH, zBack),
+                new Vector3(halfW, yCenter + halfH, zBack)
+            };
+            mesh.uv = new[]
+            {
+                new Vector2(0f, 0f),
+                new Vector2(1f, 0f),
+                new Vector2(1f, 1f),
+                new Vector2(0f, 1f)
+            };
+            mesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+            mesh.RecalculateNormals();
+
+            var numberObj = new GameObject("Back Number");
+            numberObj.transform.SetParent(Chest, false);
+            numberObj.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = numberObj.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+        }
+
+        private void CreateSelectionRing()
+        {
+            const int segs = 24;
+            const float innerR = 0.44f;
+            const float outerR = 0.56f;
+            var verts = new Vector3[segs * 2];
+            var tris = new int[segs * 6];
+            for (var i = 0; i < segs; i++)
+            {
+                var ang = i * Mathf.PI * 2f / segs;
+                var cos = Mathf.Cos(ang);
+                var sin = Mathf.Sin(ang);
+                verts[i * 2] = new Vector3(cos * innerR, 0.028f, sin * innerR);
+                verts[i * 2 + 1] = new Vector3(cos * outerR, 0.028f, sin * outerR);
+                var next = (i + 1) % segs;
+                var t = i * 6;
+                tris[t] = i * 2;
+                tris[t + 1] = next * 2 + 1;
+                tris[t + 2] = i * 2 + 1;
+                tris[t + 3] = i * 2;
+                tris[t + 4] = next * 2;
+                tris[t + 5] = next * 2 + 1;
+            }
+
+            var ringMesh = TrackRuntimeAsset(new Mesh { name = "Player Selection Ring" });
+            ringMesh.vertices = verts;
+            ringMesh.triangles = tris;
+            ringMesh.RecalculateNormals();
+
+            var ringMat = TrackRuntimeAsset(RuntimeMaterialUtility.CreateUnlitMaterial(new Color(0.24f, 0.90f, 1f, 0.95f)));
+            var ringObj = new GameObject("Selection Ring");
+            ringObj.transform.SetParent(transform, false);
+            ringObj.AddComponent<MeshFilter>().sharedMesh = ringMesh;
+            selectionRingRenderer = ringObj.AddComponent<MeshRenderer>();
+            selectionRingRenderer.sharedMaterial = ringMat;
+            selectionRingRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            selectionRingRenderer.receiveShadows = false;
+            selectionRingRenderer.enabled = false;
+        }
+
+        private static Texture2D GetOrCreateNumberTexture(int number)
+        {
+            if (NumberTextureCache.TryGetValue(number, out var cached) && cached != null)
+                return cached;
+
+            const int w = 64;
+            const int h = 64;
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+            {
+                name = $"Number_{number}",
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            var clear = new Color32(255, 255, 255, 0);
+            var pixels = new Color32[w * h];
+            for (var i = 0; i < pixels.Length; i++)
+                pixels[i] = clear;
+
+            var text = number.ToString();
+            var ink = new Color32(248, 250, 255, 245);
+            if (text.Length == 1)
+            {
+                DrawDigit(pixels, w, h, text[0] - '0', 18, 12, 28, 40, ink);
+            }
+            else
+            {
+                DrawDigit(pixels, w, h, text[0] - '0', 6, 12, 23, 40, ink);
+                DrawDigit(pixels, w, h, text[1] - '0', 35, 12, 23, 40, ink);
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply(false, true);
+            NumberTextureCache[number] = tex;
+            return tex;
+        }
+
+        private static void DrawDigit(Color32[] pixels, int texW, int texH, int digit, int ox, int oy, int dw, int dh, Color32 color)
+        {
+            // 7-segment bitmasks: a(top), b(tr), c(br), d(bot), e(bl), f(tl), g(mid)
+            var masks = new[] { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+            var mask = masks[Mathf.Clamp(digit, 0, 9)];
+            var thick = Mathf.Max(3, dw / 4);
+            var midY = oy + dh / 2;
+
+            if ((mask & 0x01) != 0) FillRect(pixels, texW, texH, ox, oy + dh - thick, dw, thick, color); // top
+            if ((mask & 0x08) != 0) FillRect(pixels, texW, texH, ox, oy, dw, thick, color); // bottom
+            if ((mask & 0x40) != 0) FillRect(pixels, texW, texH, ox, midY - thick / 2, dw, thick, color); // mid
+            if ((mask & 0x02) != 0) FillRect(pixels, texW, texH, ox + dw - thick, midY, thick, dh / 2, color); // tr
+            if ((mask & 0x04) != 0) FillRect(pixels, texW, texH, ox + dw - thick, oy, thick, dh / 2, color); // br
+            if ((mask & 0x20) != 0) FillRect(pixels, texW, texH, ox, midY, thick, dh / 2, color); // tl
+            if ((mask & 0x10) != 0) FillRect(pixels, texW, texH, ox, oy, thick, dh / 2, color); // bl
+        }
+
+        private static void FillRect(Color32[] pixels, int texW, int texH, int rx, int ry, int rw, int rh, Color32 color)
+        {
+            var xEnd = Mathf.Min(texW, rx + rw);
+            var yEnd = Mathf.Min(texH, ry + rh);
+            for (var y = Mathf.Max(0, ry); y < yEnd; y++)
+            for (var x = Mathf.Max(0, rx); x < xEnd; x++)
+                pixels[y * texW + x] = color;
         }
 
         private static Color SkinColorFor(int skinTone)
         {
             switch (Mathf.Clamp(skinTone, 0, 4))
             {
-                case 0:
-                    return new Color(0.86f, 0.68f, 0.55f);
-                case 1:
-                    return new Color(0.76f, 0.56f, 0.42f);
-                case 2:
-                    return new Color(0.64f, 0.44f, 0.31f);
-                case 3:
-                    return new Color(0.45f, 0.29f, 0.20f);
-                default:
-                    return new Color(0.32f, 0.20f, 0.14f);
+                case 0: return new Color(0.86f, 0.68f, 0.55f);
+                case 1: return new Color(0.76f, 0.56f, 0.42f);
+                case 2: return new Color(0.64f, 0.44f, 0.31f);
+                case 3: return new Color(0.45f, 0.29f, 0.20f);
+                default: return new Color(0.32f, 0.20f, 0.14f);
             }
         }
 
@@ -244,22 +481,21 @@ namespace FC2026.Gameplay
         {
             switch (Mathf.Clamp(hairColor, 0, 3))
             {
-                case 0:
-                    return new Color(0.035f, 0.025f, 0.02f);
-                case 1:
-                    return new Color(0.13f, 0.08f, 0.05f);
-                case 2:
-                    return new Color(0.26f, 0.16f, 0.08f);
-                default:
-                    return new Color(0.62f, 0.48f, 0.24f);
+                case 0: return new Color(0.035f, 0.025f, 0.02f);
+                case 1: return new Color(0.13f, 0.08f, 0.05f);
+                case 2: return new Color(0.26f, 0.16f, 0.08f);
+                default: return new Color(0.62f, 0.48f, 0.24f);
             }
         }
 
-        private Material CreateTexturedMaterial(Material source, Texture2D detailTexture)
+        private Material CreateTexturedMaterial(Material source, Texture2D detailTexture, float smoothness)
         {
-            var material = TrackRuntimeAsset(new Material(source));
-            material.mainTexture = detailTexture;
-            material.mainTextureScale = new Vector2(2f, 2f);
+            var material = source != null
+                ? TrackRuntimeAsset(new Material(source))
+                : TrackRuntimeAsset(RuntimeMaterialUtility.CreateLitMaterial(Color.white, smoothness));
+            if (material == null)
+                return null;
+            RuntimeMaterialUtility.AssignMainTexture(material, detailTexture, new Vector2(2f, 2f));
             return material;
         }
 
@@ -295,7 +531,12 @@ namespace FC2026.Gameplay
 
         private static Texture2D CreateFineTexture(string name, int size, System.Func<int, int, Color> pixel)
         {
-            var texture = new Texture2D(size, size, TextureFormat.RGB24, true) { name = name, wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+            var texture = new Texture2D(size, size, TextureFormat.RGB24, true)
+            {
+                name = name,
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
             var colors = new Color[size * size];
             for (var y = 0; y < size; y++)
             for (var x = 0; x < size; x++)
@@ -303,87 +544,6 @@ namespace FC2026.Gameplay
             texture.SetPixels(colors);
             texture.Apply(true, true);
             return texture;
-        }
-
-        private void CreateTaperedTorso(string name, Transform parent, Material material)
-        {
-            var heights = new[] { -0.32f, -0.23f, -0.10f, 0.08f, 0.24f, 0.39f, 0.51f };
-            var radiusX = new[] { 0.22f, 0.245f, 0.255f, 0.28f, 0.32f, 0.335f, 0.235f };
-            var radiusZ = new[] { 0.13f, 0.145f, 0.15f, 0.16f, 0.17f, 0.175f, 0.13f };
-            const int sides = 20;
-            var vertices = new Vector3[heights.Length * sides + 2];
-            var uvs = new Vector2[vertices.Length];
-            var triangles = new int[(heights.Length - 1) * sides * 6 + sides * 6];
-
-            for (var ring = 0; ring < heights.Length; ring++)
-            for (var side = 0; side < sides; side++)
-            {
-                var angle = side * Mathf.PI * 2f / sides;
-                vertices[ring * sides + side] = new Vector3(
-                    Mathf.Cos(angle) * radiusX[ring] * WidthScale,
-                    heights[ring] * HeightScale,
-                    Mathf.Sin(angle) * radiusZ[ring] * WidthScale);
-                uvs[ring * sides + side] = new Vector2(side / (float)sides, ring / (float)(heights.Length - 1));
-            }
-
-            var bottomCenter = vertices.Length - 2;
-            var topCenter = vertices.Length - 1;
-            vertices[bottomCenter] = new Vector3(0f, heights[0] * HeightScale, 0f);
-            vertices[topCenter] = new Vector3(0f, heights[heights.Length - 1] * HeightScale, 0f);
-            uvs[bottomCenter] = new Vector2(0.5f, 0f);
-            uvs[topCenter] = new Vector2(0.5f, 1f);
-
-            var index = 0;
-            for (var ring = 0; ring < heights.Length - 1; ring++)
-            for (var side = 0; side < sides; side++)
-            {
-                var next = (side + 1) % sides;
-                var lower = ring * sides + side;
-                var lowerNext = ring * sides + next;
-                var upper = (ring + 1) * sides + side;
-                var upperNext = (ring + 1) * sides + next;
-                triangles[index++] = lower;
-                triangles[index++] = upper;
-                triangles[index++] = upperNext;
-                triangles[index++] = lower;
-                triangles[index++] = upperNext;
-                triangles[index++] = lowerNext;
-            }
-
-            for (var side = 0; side < sides; side++)
-            {
-                var next = (side + 1) % sides;
-                triangles[index++] = bottomCenter;
-                triangles[index++] = side;
-                triangles[index++] = next;
-                var top = (heights.Length - 1) * sides;
-                triangles[index++] = topCenter;
-                triangles[index++] = top + next;
-                triangles[index++] = top + side;
-            }
-
-            var mesh = TrackRuntimeAsset(new Mesh { name = name + " Mesh" });
-            mesh.vertices = vertices;
-            mesh.uv = uvs;
-            mesh.triangles = triangles;
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
-
-            var torso = new GameObject(name);
-            torso.transform.SetParent(parent, false);
-            torso.AddComponent<MeshFilter>().sharedMesh = mesh;
-            torso.AddComponent<MeshRenderer>().sharedMaterial = material;
-        }
-
-        private void CreateLimb(Transform parent, string name, float length, float radius, Material material)
-        {
-            CreatePart(
-                name,
-                PrimitiveType.Capsule,
-                parent,
-                new Vector3(0f, -length * 0.52f * HeightScale, 0f),
-                new Vector3(radius, length * 0.52f * HeightScale, radius),
-                material);
         }
 
         private static Transform CreateBone(string name, Transform parent, Vector3 localPosition)
@@ -394,23 +554,6 @@ namespace FC2026.Gameplay
             bone.localRotation = Quaternion.identity;
             bone.localScale = Vector3.one;
             return bone;
-        }
-
-        private static GameObject CreatePart(string name, PrimitiveType type, Transform parent, Vector3 localPosition, Vector3 localScale, Material material)
-        {
-            var part = GameObject.CreatePrimitive(type);
-            part.name = name;
-            part.transform.SetParent(parent, false);
-            part.transform.localPosition = localPosition;
-            part.transform.localRotation = Quaternion.identity;
-            part.transform.localScale = localScale;
-            part.GetComponent<Renderer>().sharedMaterial = material;
-
-            var collider = part.GetComponent<Collider>();
-            if (collider != null)
-                Object.Destroy(collider);
-
-            return part;
         }
     }
 }

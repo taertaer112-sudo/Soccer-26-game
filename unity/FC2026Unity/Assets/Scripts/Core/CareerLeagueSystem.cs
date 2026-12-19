@@ -5,9 +5,9 @@ using FC2026.World;
 namespace FC2026.Core
 {
     /// <summary>
-    /// League rules for the worldwide career. Standings only cover the managed
-    /// league; other fixtures in that league are simulated deterministically so
-    /// every club plays once per matchweek.
+    /// League rules for Football Manager Life. Computes dynamic effective club
+    /// strengths from live squads, progression, fitness, morale, injuries,
+    /// suspensions, and tactics, and drives the weekly simulation + calendar loop.
     /// </summary>
     public static class CareerLeagueSystem
     {
@@ -60,6 +60,75 @@ namespace FC2026.Core
         {
             var club = WorldDatabase.GetClub(clubId);
             return club != null && club.LeagueId == leagueId;
+        }
+
+        /// <summary>
+        /// Dynamic club strength reflecting live squad composition (transfers),
+        /// player progression, availability (excluding injured/suspended),
+        /// fitness/morale, and tactical readiness.
+        /// </summary>
+        public static int ComputeClubEffectiveStrength(CareerSaveData save, string clubId)
+        {
+            var club = WorldDatabase.GetClub(clubId);
+            if (club == null)
+                return 60;
+            if (save == null)
+                return club.Strength;
+
+            var squad = CareerTransferSystem.GetSquad(save, clubId);
+            if (squad.Length == 0)
+                return club.Strength;
+
+            var available = squad
+                .Where(p => p != null && PlayerProgressionSystem.IsAvailableForSelection(save, p.Id))
+                .OrderByDescending(p => p.Overall)
+                .Take(11)
+                .ToArray();
+
+            // Fallback if heavy injury crisis drops available players below 11.
+            if (available.Length < 11)
+            {
+                available = squad
+                    .Where(p => p != null)
+                    .OrderByDescending(p => p.Overall)
+                    .Take(11)
+                    .ToArray();
+            }
+
+            if (available.Length == 0)
+                return club.Strength;
+
+            float sum = 0f;
+            float readinessBonus = 0f;
+            var countWithState = 0;
+
+            foreach (var p in available)
+            {
+                sum += p.Overall;
+                var state = PlayerProgressionSystem.TryGetState(save, p.Id);
+                if (state != null)
+                {
+                    countWithState++;
+                    readinessBonus += (state.fitness - 80) * 0.04f + (state.morale - 70) * 0.03f;
+                    if (!PlayerProgressionSystem.IsAvailableForSelection(save, p.Id))
+                        readinessBonus -= 4.0f;
+                }
+            }
+
+            var squadAvg = sum / available.Length;
+            var blended = squadAvg * 0.72f + club.Strength * 0.28f;
+            if (countWithState > 0)
+                blended += readinessBonus / available.Length;
+
+            if (clubId == save.managedClubId)
+            {
+                if (save.tacticalStyle == "Attacking" || save.tacticalStyle == "Defensive")
+                    blended += 0.6f;
+                if (save.manager != null)
+                    blended += (save.manager.tacticalKnowledge - 50) * 0.03f;
+            }
+
+            return Clamp((int)Math.Round(blended), 30, 98);
         }
 
         public static void EnsureStandings(CareerSaveData save)
@@ -125,12 +194,12 @@ namespace FC2026.Core
             return TryApplyResult(save, homeClubId, awayClubId, homeGoals, awayGoals);
         }
 
-        /// <summary>
-        /// Applies the user's result, simulates the rest of the matchweek,
-        /// advances the calendar and rolls the season over when needed.
-        /// The user's club is always the left/home side of the match scene.
-        /// </summary>
         public static bool CompleteMatchweek(CareerSaveData save, int userGoals, int opponentGoals)
+        {
+            return CompleteMatchweek(save, userGoals, opponentGoals, false);
+        }
+
+        public static bool CompleteMatchweek(CareerSaveData save, int userGoals, int opponentGoals, bool skipDefaultPlayerEffects)
         {
             if (save == null || userGoals < 0 || opponentGoals < 0)
                 return false;
@@ -144,6 +213,7 @@ namespace FC2026.Core
             if (!userFixture.IsValid)
                 return false;
 
+            var completedWeek = save.matchweek;
             var userIsHome = userFixture.HomeClubId == save.managedClubId;
             var fixtureHomeGoals = userIsHome ? userGoals : opponentGoals;
             var fixtureAwayGoals = userIsHome ? opponentGoals : userGoals;
@@ -167,9 +237,13 @@ namespace FC2026.Core
                 }
                 else
                 {
-                    var simulated = WorldSimulation.Simulate(
-                        WorldDatabase.GetClub(fixture.HomeClubId),
-                        WorldDatabase.GetClub(fixture.AwayClubId),
+                    var homeClub = WorldDatabase.GetClub(fixture.HomeClubId);
+                    var awayClub = WorldDatabase.GetClub(fixture.AwayClubId);
+                    var simulated = WorldSimulation.SimulateWithStrength(
+                        homeClub,
+                        awayClub,
+                        ComputeClubEffectiveStrength(save, fixture.HomeClubId),
+                        ComputeClubEffectiveStrength(save, fixture.AwayClubId),
                         seed);
                     homeGoals = simulated.HomeGoals;
                     awayGoals = simulated.AwayGoals;
@@ -187,8 +261,9 @@ namespace FC2026.Core
             else
                 save.draws++;
 
-            // A cup tie follows the league fixture of the same week, so the
-            // calendar only advances once the cup round has been played.
+            if (!skipDefaultPlayerEffects)
+                PlayerProgressionSystem.ApplyDefault3DMatchEffects(save, userGoals, opponentGoals);
+
             var cupRound = CareerCupSystem.RoundForWeek(save.matchweek);
             if (cupRound > 0 && save.cupRound == cupRound && CareerCupSystem.GetUserTie(save) != null)
             {
@@ -196,16 +271,13 @@ namespace FC2026.Core
             }
             else
             {
+                SeasonCalendarSystem.ProcessWeekTransition(save, completedWeek, userGoals, opponentGoals, userIsHome);
                 AdvanceCalendar(save);
             }
 
             return true;
         }
 
-        /// <summary>
-        /// The fixture the hub should offer: a pending cup tie first, otherwise
-        /// the league fixture for the current matchweek.
-        /// </summary>
         public static CareerNextFixture GetNextFixture(CareerSaveData save)
         {
             var next = new CareerNextFixture();
@@ -237,24 +309,31 @@ namespace FC2026.Core
             return next;
         }
 
-        /// <summary>
-        /// Applies a played result. The user's club is always the left/home side
-        /// of the match scene, so the goals are oriented to the real fixture venue.
-        /// </summary>
         public static bool CompleteNextFixture(CareerSaveData save, int userGoals, int opponentGoals)
+        {
+            return CompleteNextFixture(save, userGoals, opponentGoals, false);
+        }
+
+        public static bool CompleteNextFixture(CareerSaveData save, int userGoals, int opponentGoals, bool skipDefaultPlayerEffects)
         {
             if (save == null || userGoals < 0 || opponentGoals < 0)
                 return false;
 
             if (save.cupPending)
             {
+                var completedWeek = save.matchweek;
+                var tie = CareerCupSystem.GetUserTie(save);
+                var userIsHome = tie != null && tie.HomeClubId == save.managedClubId;
                 if (!CareerCupSystem.RecordUserResult(save, userGoals, opponentGoals))
                     return false;
+                if (!skipDefaultPlayerEffects)
+                    PlayerProgressionSystem.ApplyDefault3DMatchEffects(save, userGoals, opponentGoals);
+                SeasonCalendarSystem.ProcessWeekTransition(save, completedWeek, userGoals, opponentGoals, userIsHome);
                 AdvanceCalendar(save);
                 return true;
             }
 
-            return CompleteMatchweek(save, userGoals, opponentGoals);
+            return CompleteMatchweek(save, userGoals, opponentGoals, skipDefaultPlayerEffects);
         }
 
         public static void AdvanceCalendar(CareerSaveData save)
@@ -282,6 +361,12 @@ namespace FC2026.Core
             for (var i = 1; i < honours.Length; i++)
                 honours[i] = existing[i - 1];
             save.honours = honours;
+
+            if (save.manager != null)
+            {
+                save.manager.trophiesWon++;
+                save.manager.reputation = Clamp(save.manager.reputation + 5, 1, 100);
+            }
         }
 
         private static void StartNewSeason(CareerSaveData save)
@@ -311,16 +396,22 @@ namespace FC2026.Core
             save.lastSeasonSummary = $"Season {save.season}: league {PositionLabel(position, ranked.Length)}, {cupResult}.";
 
             CareerTransferSystem.ProcessSeasonChange(save);
+            PlayerProgressionSystem.ProcessSeasonRollover(save);
 
             save.season++;
             save.matchweek = 1;
             save.transferBudget += SeasonBudgetReward;
             CareerTransferSystem.ProcessAiTransferWindow(save);
-            // Contracts that could not be released at the squad floor are
-            // extended to the new season so the in-memory save stays valid.
             CareerTransferSystem.Normalize(save);
             ResetStandings(save);
             CareerCupSystem.ResetForSeason(save);
+
+            SeasonCalendarSystem.AddInboxEvent(
+                save,
+                1,
+                $"Season {save.season} Begins",
+                $"Summer Transfer Window Open! Board added {CareerTransferSystem.FormatMoney(SeasonBudgetReward)} to budget.",
+                "Club");
         }
 
         private static string PositionLabel(int position, int total)

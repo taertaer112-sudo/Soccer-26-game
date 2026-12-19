@@ -1,1 +1,7 @@
-{"name": "Soccer.Runtime"}
+{
+  "name": "Soccer.Runtime",
+  "references": [
+    "Unity.RenderPipelines.Core.Runtime",
+    "Unity.RenderPipelines.Universal.Runtime"
+  ]
+}

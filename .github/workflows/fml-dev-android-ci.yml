@@ -1,0 +1,171 @@
+name: FML Dev CI - Unity 6 & Android Debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev/football-manager-life
+    paths:
+      - "unity/FC2026Unity/**"
+      - ".github/workflows/fml-dev-android-ci.yml"
+      - "tests/**"
+  pull_request:
+    branches:
+      - dev/football-manager-life
+    paths:
+      - "unity/FC2026Unity/**"
+      - ".github/workflows/fml-dev-android-ci.yml"
+      - "tests/**"
+
+concurrency:
+  group: fml-dev-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  offline-checks:
+    name: Offline Structure & World Determinism Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run structure verification tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Validate football world data (25 leagues, 300 clubs, 7500 players, 26 competitions)
+        run: python3 unity_app/Tools/validate_football_world.py
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run WorldDeterminism tests
+        run: dotnet test tests/WorldDeterminism.Tests/WorldDeterminism.Tests.csproj --configuration Release --logger "console;verbosity=normal"
+
+  unity-verify-and-android-debug:
+    name: Unity 6000.3.24f1 URP, Tests & Android IL2CPP Debug APK
+    needs: offline-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Unity License secret is configured
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        run: |
+          if [ -z "$UNITY_LICENSE" ] && { [ -z "$UNITY_EMAIL" ] || [ -z "$UNITY_PASSWORD" ] || [ -z "$UNITY_SERIAL" ]; }; then
+            echo "::error::Missing Unity license credentials. Configure UNITY_LICENSE (preferred) or UNITY_EMAIL + UNITY_PASSWORD + UNITY_SERIAL in GitHub Repository Secrets."
+            exit 1
+          fi
+
+      - name: Cache Unity Library & URP 17.3.0 packages
+        uses: actions/cache@v4
+        with:
+          path: unity/FC2026Unity/Library
+          key: unity-6000.3.24f1-${{ hashFiles('unity/FC2026Unity/Packages/manifest.json', 'unity/FC2026Unity/ProjectSettings/ProjectVersion.txt') }}
+          restore-keys: |
+            unity-6000.3.24f1-
+
+      - name: Run EditMode Tests (CareerCore & GraphicsUpgrade)
+        uses: game-ci/unity-test-runner@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          projectPath: unity/FC2026Unity
+          unityVersion: 6000.3.24f1
+          testMode: editmode
+          artifactsPath: editmode-results
+
+      - name: Run PlayMode Tests (QuickMatch)
+        uses: game-ci/unity-test-runner@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          projectPath: unity/FC2026Unity
+          unityVersion: 6000.3.24f1
+          testMode: playmode
+          artifactsPath: playmode-results
+
+      - name: Build Android IL2CPP ARM64 Debug APK (configures URP 17.3.0 & Android settings)
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          projectPath: unity/FC2026Unity
+          unityVersion: 6000.3.24f1
+          targetPlatform: Android
+          buildMethod: FC2026.EditorTools.AndroidBuilder.BuildAndroid
+
+      - name: Verify URP Configuration & Built Android Debug APK
+        if: success()
+        run: |
+          APK_PATH="unity/FC2026Unity/Builds/Android/Soccer-27-debug.apk"
+          test -s "$APK_PATH" || { echo "::error::APK not found or empty at $APK_PATH"; exit 1; }
+          ls -lh "$APK_PATH"
+          SIZE_BYTES=$(stat -c%s "$APK_PATH")
+          echo "APK_SIZE_BYTES=$SIZE_BYTES"
+
+          # Verify URP assets created during AndroidBuilder -> UrpProjectConfigurator
+          for f in \
+            "unity/FC2026Unity/Assets/Resources/URP/URP-MobileRenderer.asset" \
+            "unity/FC2026Unity/Assets/Resources/URP/URP-MobileLow.asset" \
+            "unity/FC2026Unity/Assets/Resources/URP/URP-MobileBalanced.asset"; do
+            test -f "$f" || { echo "::error::Missing generated URP asset: $f"; exit 1; }
+          done
+
+          # Verify ARM64 IL2CPP native libraries inside APK
+          unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/libil2cpp.so" || {
+            echo "::error::Missing lib/arm64-v8a/libil2cpp.so in APK (ARM64 IL2CPP check failed)"; exit 1;
+          }
+          unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/libunity.so" || {
+            echo "::error::Missing lib/arm64-v8a/libunity.so in APK"; exit 1;
+          }
+
+          # Verify package ID com.footballmanagerlife.game in binary AndroidManifest.xml
+          python3 - "$APK_PATH" << 'PYEOF'
+          import sys, zipfile
+          apk_path = sys.argv[1]
+          pkg = "com.footballmanagerlife.game"
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              manifest = zf.read("AndroidManifest.xml")
+          if pkg.encode("utf-16-le") not in manifest and pkg.encode("utf-8") not in manifest:
+              raise SystemExit(f"Package ID '{pkg}' not found in AndroidManifest.xml")
+          print(f"VERIFIED APK: {apk_path} contains ARM64 IL2CPP libs and package '{pkg}'")
+          PYEOF
+
+      - name: Upload Unity Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fml-unity-test-results
+          path: |
+            editmode-results
+            playmode-results
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Android Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Soccer-27-FML-Android-Debug-APK
+          path: unity/FC2026Unity/Builds/Android/Soccer-27-debug.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -11,6 +11,8 @@ namespace FC2026.Core
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Boot()
         {
+            MatchGraphicsQuality.ApplyCurrentSettings();
+
             if (Object.FindFirstObjectByType<CareerHubManager>() != null ||
                 Object.FindFirstObjectByType<MatchManager3D>() != null)
                 return;

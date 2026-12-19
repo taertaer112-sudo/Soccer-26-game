@@ -1,0 +1,6 @@
+{
+  "name": "Soccer.EditMode",
+  "references": ["Soccer.Runtime"],
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"]
+}

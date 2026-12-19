@@ -377,13 +377,15 @@ namespace FC2026.Core
         {
             var home = WorldDatabase.GetClub(tie.HomeClubId);
             var away = WorldDatabase.GetClub(tie.AwayClubId);
+            var homeStrength = CareerLeagueSystem.ComputeClubEffectiveStrength(save, tie.HomeClubId);
+            var awayStrength = CareerLeagueSystem.ComputeClubEffectiveStrength(save, tie.AwayClubId);
             var seed = TieSeed(save, round, tie.HomeClubId, tie.AwayClubId);
-            var score = WorldSimulation.Simulate(home, away, unchecked((int)seed));
+            var score = WorldSimulation.SimulateWithStrength(home, away, homeStrength, awayStrength, unchecked((int)seed));
             if (score.HomeGoals != score.AwayGoals)
                 return score.HomeGoals > score.AwayGoals ? tie.HomeClubId : tie.AwayClubId;
 
             var random = new DeterministicRandom(seed ^ 0x9E3779B9u);
-            var edge = ((home != null ? home.Strength : 60) - (away != null ? away.Strength : 60)) * 0.02f;
+            var edge = (homeStrength - awayStrength) * 0.02f;
             return random.Value01 < Clamp01(0.5f + edge) ? tie.HomeClubId : tie.AwayClubId;
         }
 

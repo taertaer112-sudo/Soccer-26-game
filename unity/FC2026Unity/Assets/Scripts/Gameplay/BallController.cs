@@ -73,6 +73,9 @@ namespace FC2026.Gameplay
 
         private void OnCollisionEnter(Collision collision)
         {
+            if (collision != null && collision.collider != null && collision.collider.name == "Goal Post")
+                MatchAudioManager.Instance?.PlayGoalpostHit();
+
             var player = collision.collider.GetComponentInParent<FootballPlayerController>();
             if (player == null)
                 return;
@@ -599,9 +602,9 @@ namespace FC2026.Gameplay
             trail.startColor = new Color(1f, 1f, 1f, 0.5f);
             trail.endColor = new Color(1f, 1f, 1f, 0f);
 
-            var shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Standard");
-            if (shader != null)
-                trail.material = new Material(shader) { color = Color.white };
+            var trailMaterial = RuntimeMaterialUtility.CreateUnlitMaterial(Color.white);
+            if (trailMaterial != null)
+                trail.material = trailMaterial;
         }
     }
 }

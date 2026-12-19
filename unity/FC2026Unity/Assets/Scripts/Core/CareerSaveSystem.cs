@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using FC2026.World;
 using UnityEngine;
@@ -6,25 +7,82 @@ using UnityEngine;
 namespace FC2026.Core
 {
     /// <summary>
-    /// Local, offline-first career persistence for Android and Editor builds.
-    /// Saves only the managed league table; every other club, player and
-    /// fixture is regenerated from the deterministic world database.
+    /// Local, offline-first multi-slot career persistence for Football Manager Life.
+    /// Persists career slots under Application.persistentDataPath/CareerSaves with
+    /// automatic .bak recovery and seamless v1-v7 PlayerPrefs migration into Slot 1.
     /// </summary>
     public static class CareerSaveSystem
     {
         public const int CurrentSchemaVersion = CareerSchema.Version;
-        private const string SaveKey = "fc2026.career.save.v1";
-        private const string BackupSaveKey = SaveKey + ".backup";
+        public const int MaxSlots = 5;
+
+        private const string LegacySaveKey = "fc2026.career.save.v1";
+        private const string LegacyBackupSaveKey = LegacySaveKey + ".backup";
+        private const string ActiveSlotPrefKey = "fml.career.active_slot";
+        private const string SaveFolderName = "CareerSaves";
 
         private static readonly string[] LegacyClubIds =
         {
             "kampala_city", "villa", "express", "bright_stars"
         };
 
+        /// <summary>
+        /// Optional directory override for isolated EditMode/unit testing without
+        /// writing into the user's persistentDataPath or PlayerPrefs.
+        /// </summary>
+        public static string SaveDirectoryOverride { get; set; }
+
+        public static string SaveDirectory
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(SaveDirectoryOverride))
+                    return SaveDirectoryOverride;
+                return Path.Combine(Application.persistentDataPath, SaveFolderName);
+            }
+        }
+
+        public static int ActiveSlot
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(SaveDirectoryOverride))
+                    return ClampSlot(ReadActiveSlotMarker());
+                return ClampSlot(PlayerPrefs.GetInt(ActiveSlotPrefKey, ReadActiveSlotMarker()));
+            }
+            private set
+            {
+                var slot = ClampSlot(value);
+                WriteActiveSlotMarker(slot);
+                if (string.IsNullOrEmpty(SaveDirectoryOverride))
+                {
+                    PlayerPrefs.SetInt(ActiveSlotPrefKey, slot);
+                    PlayerPrefs.Save();
+                }
+            }
+        }
+
+        public static void SetActiveSlot(int slot)
+        {
+            ActiveSlot = ClampSlot(slot);
+        }
+
         public static bool Save(CareerSaveData data)
         {
             if (data == null)
                 return false;
+            var slot = data.saveSlot >= 1 && data.saveSlot <= MaxSlots ? data.saveSlot : ActiveSlot;
+            return SaveToSlot(slot, data);
+        }
+
+        public static bool SaveToSlot(int slot, CareerSaveData data)
+        {
+            if (data == null)
+                return false;
+
+            slot = ClampSlot(slot);
+            data.saveSlot = slot;
+            data.lastSavedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm");
 
             Normalize(data);
             if (!IsValid(data))
@@ -32,67 +90,166 @@ namespace FC2026.Core
 
             try
             {
-                var currentSave = PlayerPrefs.GetString(SaveKey, string.Empty);
-                if (!string.IsNullOrWhiteSpace(currentSave))
-                    PlayerPrefs.SetString(BackupSaveKey, currentSave);
+                Directory.CreateDirectory(SaveDirectory);
+                var path = SlotFilePath(slot);
+                var backupPath = SlotBackupFilePath(slot);
+                if (File.Exists(path))
+                {
+                    var existing = File.ReadAllText(path);
+                    if (!string.IsNullOrWhiteSpace(existing))
+                        File.WriteAllText(backupPath, existing);
+                }
 
-                PlayerPrefs.SetString(SaveKey, JsonUtility.ToJson(data));
-                PlayerPrefs.Save();
+                var json = JsonUtility.ToJson(data, false);
+                File.WriteAllText(path, json);
+                ActiveSlot = slot;
                 return true;
             }
             catch (Exception exception)
             {
-                Debug.LogWarning($"FC 2026 career save failed: {exception.Message}");
+                Debug.LogWarning($"Football Manager Life career save failed (slot {slot}): {exception.Message}");
                 return false;
             }
         }
 
         public static CareerSaveData Load()
         {
-            var data = ReadSave(SaveKey, out var needsPersist, out var hasFutureSchema);
+            return LoadSlot(ActiveSlot);
+        }
+
+        public static CareerSaveData LoadSlot(int slot)
+        {
+            slot = ClampSlot(slot);
+            var path = SlotFilePath(slot);
+            var backupPath = SlotBackupFilePath(slot);
+
+            var data = ReadJsonFile(path, out var needsPersist, out var hasFutureSchema);
             if (hasFutureSchema)
             {
-                Debug.LogWarning("FC 2026: career save was created by a newer game version.");
+                Debug.LogWarning("Football Manager Life: career save was created by a newer game version.");
                 return null;
             }
 
             if (data != null)
             {
-                if (needsPersist && !Save(data))
-                    Debug.LogWarning("FC 2026: career save migration could not be persisted.");
+                data.saveSlot = slot;
+                ActiveSlot = slot;
+                if (needsPersist && !SaveToSlot(slot, data))
+                    Debug.LogWarning("Football Manager Life: career save migration could not be persisted.");
                 return data;
             }
 
-            data = ReadSave(BackupSaveKey, out _, out hasFutureSchema);
+            // Try slot backup file if primary file was missing or corrupted.
+            data = ReadJsonFile(backupPath, out _, out hasFutureSchema);
             if (hasFutureSchema)
             {
-                Debug.LogWarning("FC 2026: career backup was created by a newer game version.");
+                Debug.LogWarning("Football Manager Life: career backup was created by a newer game version.");
                 return null;
             }
-            if (data == null)
-                return null;
 
-            // Remove the invalid primary first so saving the recovered copy preserves the good backup.
-            Debug.LogWarning("FC 2026: primary career save was invalid; restoring the previous save.");
-            PlayerPrefs.DeleteKey(SaveKey);
-            if (!Save(data))
-                Debug.LogWarning("FC 2026: recovered career save could not be restored.");
-            return data;
+            if (data != null)
+            {
+                Debug.LogWarning($"Football Manager Life: slot {slot} primary file was invalid; restoring backup.");
+                data.saveSlot = slot;
+                if (File.Exists(path))
+                    File.Delete(path);
+                if (!SaveToSlot(slot, data))
+                    Debug.LogWarning("Football Manager Life: recovered career save could not be restored.");
+                return data;
+            }
+
+            // Only migrate legacy PlayerPrefs into slot 1 when slot 1 has no disk files yet.
+            if (slot == 1 && string.IsNullOrEmpty(SaveDirectoryOverride) && !File.Exists(path) && !File.Exists(backupPath))
+            {
+                var migrated = TryMigrateLegacyPlayerPrefs();
+                if (migrated != null)
+                {
+                    migrated.saveSlot = 1;
+                    SaveToSlot(1, migrated);
+                    return migrated;
+                }
+            }
+
+            return null;
         }
 
-        private static CareerSaveData ReadSave(string key, out bool needsPersist, out bool hasFutureSchema)
+        public static void Delete()
         {
-            needsPersist = false;
+            DeleteSlot(ActiveSlot);
+        }
+
+        public static void DeleteSlot(int slot)
+        {
+            slot = ClampSlot(slot);
+            try
+            {
+                var path = SlotFilePath(slot);
+                var backup = SlotBackupFilePath(slot);
+                if (File.Exists(path))
+                    File.Delete(path);
+                if (File.Exists(backup))
+                    File.Delete(backup);
+
+                if (slot == 1 && string.IsNullOrEmpty(SaveDirectoryOverride))
+                {
+                    PlayerPrefs.DeleteKey(LegacySaveKey);
+                    PlayerPrefs.DeleteKey(LegacyBackupSaveKey);
+                    PlayerPrefs.Save();
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning($"Football Manager Life: failed to delete slot {slot}: {exception.Message}");
+            }
+
+            CareerTransferSystem.Invalidate();
+        }
+
+        public static CareerSlotSummary[] ListSlots()
+        {
+            // Ensure legacy save is migrated to slot 1 before listing.
+            if (string.IsNullOrEmpty(SaveDirectoryOverride) &&
+                !File.Exists(SlotFilePath(1)) &&
+                !File.Exists(SlotBackupFilePath(1)) &&
+                (PlayerPrefs.HasKey(LegacySaveKey) || PlayerPrefs.HasKey(LegacyBackupSaveKey)))
+            {
+                LoadSlot(1);
+            }
+
+            var summaries = new CareerSlotSummary[MaxSlots];
+            for (var i = 0; i < MaxSlots; i++)
+            {
+                var slot = i + 1;
+                var summary = new CareerSlotSummary { slot = slot };
+                var data = ReadSummarySafe(slot);
+                if (data != null)
+                {
+                    var club = WorldDatabase.GetClub(data.managedClubId);
+                    var league = WorldDatabase.GetLeague(data.leagueId);
+                    summary.hasSave = true;
+                    summary.schemaVersion = data.schemaVersion;
+                    summary.leagueId = data.leagueId;
+                    summary.managedClubId = data.managedClubId;
+                    summary.clubName = club != null ? club.Name : data.managedClubId;
+                    summary.leagueName = league != null ? league.Name : data.leagueId;
+                    summary.season = data.season;
+                    summary.matchweek = data.matchweek;
+                    summary.transferBudget = data.transferBudget;
+                    summary.lastSavedUtc = data.lastSavedUtc ?? string.Empty;
+                }
+                summaries[i] = summary;
+            }
+            return summaries;
+        }
+
+        public static CareerSaveData DeserializeAndMigrateJson(string json, out bool hasFutureSchema)
+        {
             hasFutureSchema = false;
-            if (!PlayerPrefs.HasKey(key))
+            if (string.IsNullOrWhiteSpace(json))
                 return null;
 
             try
             {
-                var json = PlayerPrefs.GetString(key, string.Empty);
-                if (string.IsNullOrWhiteSpace(json))
-                    return null;
-
                 var data = JsonUtility.FromJson<CareerSaveData>(json);
                 if (data == null)
                     return null;
@@ -102,7 +259,6 @@ namespace FC2026.Core
                     return null;
                 }
 
-                needsPersist = data.schemaVersion != CurrentSchemaVersion;
                 if (data.schemaVersion < CurrentSchemaVersion)
                     Migrate(data);
                 else
@@ -112,17 +268,64 @@ namespace FC2026.Core
             }
             catch (Exception exception)
             {
-                Debug.LogWarning($"FC 2026 career save \"{key}\" could not be loaded: {exception.Message}");
+                Debug.LogWarning($"Football Manager Life: JSON parse failed: {exception.Message}");
                 return null;
             }
         }
 
-        public static void Delete()
+        private static CareerSaveData TryMigrateLegacyPlayerPrefs()
         {
-            PlayerPrefs.DeleteKey(SaveKey);
-            PlayerPrefs.DeleteKey(BackupSaveKey);
-            PlayerPrefs.Save();
-            CareerTransferSystem.Invalidate();
+            var primaryJson = PlayerPrefs.HasKey(LegacySaveKey) ? PlayerPrefs.GetString(LegacySaveKey, string.Empty) : string.Empty;
+            var migrated = DeserializeAndMigrateJson(primaryJson, out var hasFuture);
+            if (hasFuture)
+                return null;
+            if (migrated != null)
+            {
+                CareerKitSystem.MigrateFromPlayerPrefs(migrated, migrated.managedClubId);
+                return migrated;
+            }
+
+            var backupJson = PlayerPrefs.HasKey(LegacyBackupSaveKey) ? PlayerPrefs.GetString(LegacyBackupSaveKey, string.Empty) : string.Empty;
+            migrated = DeserializeAndMigrateJson(backupJson, out hasFuture);
+            if (hasFuture || migrated == null)
+                return null;
+
+            CareerKitSystem.MigrateFromPlayerPrefs(migrated, migrated.managedClubId);
+            return migrated;
+        }
+
+        private static CareerSaveData ReadSummarySafe(int slot)
+        {
+            var data = ReadJsonFile(SlotFilePath(slot), out _, out _);
+            if (data != null)
+                return data;
+            return ReadJsonFile(SlotBackupFilePath(slot), out _, out _);
+        }
+
+        private static CareerSaveData ReadJsonFile(string path, out bool needsPersist, out bool hasFutureSchema)
+        {
+            needsPersist = false;
+            hasFutureSchema = false;
+            if (!File.Exists(path))
+                return null;
+
+            try
+            {
+                var json = File.ReadAllText(path);
+                if (string.IsNullOrWhiteSpace(json))
+                    return null;
+
+                var peek = JsonUtility.FromJson<CareerSaveData>(json);
+                if (peek != null && peek.schemaVersion < CurrentSchemaVersion)
+                    needsPersist = true;
+
+                return DeserializeAndMigrateJson(json, out hasFutureSchema);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning($"Football Manager Life career save \"{path}\" could not be loaded: {exception.Message}");
+                return null;
+            }
         }
 
         private static void Migrate(CareerSaveData data)
@@ -131,9 +334,6 @@ namespace FC2026.Core
             data.schemaVersion = CurrentSchemaVersion;
             data.worldSeed = data.worldSeed == 0 ? WorldDatabase.DefaultWorldSeed : data.worldSeed;
 
-            // v1-v3 used four hardcoded Ugandan club ids. Map the managed club
-            // into the generated Uganda top division by its legacy order, keep
-            // the player's career record and start the new table fresh.
             if (previousVersion < 4)
             {
                 var legacyIndex = Array.IndexOf(LegacyClubIds, data.managedClubId);
@@ -147,19 +347,23 @@ namespace FC2026.Core
                 if (clubs.Length > 0)
                     data.managedClubId = clubs[legacyIndex >= 0 && legacyIndex < clubs.Length ? legacyIndex : 0].Id;
 
-                // Rebuild contracts against the remapped club.
                 Normalize(data);
                 return;
             }
 
-            // v4 added the cup, v6 added transfers and contracts. Normalize
-            // fills the new fields and generates default contract end dates.
+            // v4-v7 migration: preserve standings, cup, transfers, contracts, honours,
+            // and populate v8 manager, progression, training, scouting, calendar, and kits.
+            if (string.IsNullOrEmpty(SaveDirectoryOverride))
+                CareerKitSystem.MigrateFromPlayerPrefs(data, data.managedClubId);
+
             Normalize(data);
         }
 
-        private static void Normalize(CareerSaveData data)
+        public static void Normalize(CareerSaveData data)
         {
             data.schemaVersion = CurrentSchemaVersion;
+            data.saveSlot = ClampSlot(data.saveSlot <= 0 ? 1 : data.saveSlot);
+            data.lastSavedUtc ??= string.Empty;
             data.worldSeed = data.worldSeed == 0 ? WorldDatabase.DefaultWorldSeed : data.worldSeed;
             data.season = Math.Max(1, data.season);
             data.transferBudget = Math.Max(0, data.transferBudget);
@@ -169,9 +373,28 @@ namespace FC2026.Core
             data.losses = Math.Max(0, data.losses);
             data.formationId = CareerFormationSystem.NormalizeFormation(data.formationId);
             data.tacticalStyle = CareerFormationSystem.NormalizeTacticalStyle(data.tacticalStyle);
+
+            data.manager ??= new ManagerProfileData();
+            if (string.IsNullOrWhiteSpace(data.manager.managerName))
+                data.manager.managerName = "Head Coach";
+            if (string.IsNullOrWhiteSpace(data.manager.nationality))
+                data.manager.nationality = "England";
+            data.manager.reputation = Clamp(data.manager.reputation <= 0 ? 50 : data.manager.reputation, 1, 100);
+            data.manager.tacticalKnowledge = Clamp(data.manager.tacticalKnowledge <= 0 ? 52 : data.manager.tacticalKnowledge, 1, 99);
+            data.manager.coachingRating = Clamp(data.manager.coachingRating <= 0 ? 52 : data.manager.coachingRating, 1, 99);
+            data.manager.matchesManaged = Math.Max(0, data.manager.matchesManaged);
+            data.manager.trophiesWon = Math.Max(0, data.manager.trophiesWon);
+
             CareerLeagueSystem.EnsureStandings(data);
             CareerCupSystem.Normalize(data);
+            PlayerProgressionSystem.Normalize(data);
+            TrainingCenterSystem.Normalize(data);
+            ScoutingNetworkSystem.Normalize(data);
+            TransferNegotiationSystem.Normalize(data);
+            SeasonCalendarSystem.Normalize(data);
+            CareerKitSystem.Normalize(data);
             CareerTransferSystem.Normalize(data);
+            PlayerProgressionSystem.EnsureManagedSquadStates(data);
         }
 
         private static bool StandingIsValid(CareerClubStanding standing, string leagueId)
@@ -210,7 +433,8 @@ namespace FC2026.Core
                 || !CareerLeagueSystem.IsClubInLeague(data.leagueId, data.managedClubId)
                 || data.standings.Any(item => !StandingIsValid(item, data.leagueId))
                 || !CupDataIsValid(data)
-                || !CareerTransferSystem.DataIsValid(data))
+                || !CareerTransferSystem.DataIsValid(data)
+                || !PlayerProgressionSystem.DataIsValid(data))
             {
                 return false;
             }
@@ -266,5 +490,37 @@ namespace FC2026.Core
 
             return true;
         }
+
+        private static string SlotFilePath(int slot) => Path.Combine(SaveDirectory, $"slot_{ClampSlot(slot)}.json");
+        private static string SlotBackupFilePath(int slot) => Path.Combine(SaveDirectory, $"slot_{ClampSlot(slot)}.bak.json");
+        private static string ActiveSlotFilePath => Path.Combine(SaveDirectory, "active_slot.txt");
+
+        private static int ReadActiveSlotMarker()
+        {
+            try
+            {
+                if (File.Exists(ActiveSlotFilePath) && int.TryParse(File.ReadAllText(ActiveSlotFilePath).Trim(), out var parsed))
+                    return ClampSlot(parsed);
+            }
+            catch
+            {
+            }
+            return 1;
+        }
+
+        private static void WriteActiveSlotMarker(int slot)
+        {
+            try
+            {
+                Directory.CreateDirectory(SaveDirectory);
+                File.WriteAllText(ActiveSlotFilePath, ClampSlot(slot).ToString());
+            }
+            catch
+            {
+            }
+        }
+
+        private static int ClampSlot(int slot) => slot < 1 ? 1 : slot > MaxSlots ? MaxSlots : slot;
+        private static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;
     }
 }

@@ -21,7 +21,20 @@ namespace FC2026.World
             if (home == null || away == null)
                 return new WorldScoreline(0, 0);
 
-            var strengthGap = home.Strength + HomeAttackBonus - away.Strength;
+            return SimulateWithStrength(home, away, home.Strength, away.Strength, seed);
+        }
+
+        public static WorldScoreline SimulateWithStrength(
+            WorldClub home,
+            WorldClub away,
+            int homeStrength,
+            int awayStrength,
+            int seed)
+        {
+            if (home == null || away == null)
+                return new WorldScoreline(0, 0);
+
+            var strengthGap = homeStrength + HomeAttackBonus - awayStrength;
             var homeExpected = Clamp(BaseHomeGoals + strengthGap * HomeStrengthWeight, 0.15f, 4.2f);
             var awayExpected = Clamp(BaseAwayGoals - strengthGap * AwayStrengthWeight, 0.15f, 4.2f);
 
